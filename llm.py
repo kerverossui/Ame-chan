@@ -24,11 +24,11 @@ LAST_CACHE_STATS: dict = {}
 # What each call is for, by its conv_id — shown in the console log.
 CALL_PURPOSE = {
     None: "Ame's reply",
-    "ame-app-local-innervoice-classifier": "inner-voice line",
-    "ame-app-local-shortline-classifier": "short spoken line",
+    "ame-app-local-innervoice": "inner-voice line",
     "ame-app-local-language-fix": "language/dialect fix",
     "ame-app-local-speech-polish": "speech polish",
     "ame-app-living-memory": "living memory",
+    "ame-app-consolidate": "memory fold (summary + story so far + living memory)",
 }
 
 
@@ -40,6 +40,53 @@ def _purpose(conv_id: str | None) -> str:
     if conv_id and "sprite" in conv_id:
         return "sprite classifier"
     return conv_id or "Ame's reply"
+
+
+def _log_usage(provider: str, model: str, usage: dict, finish: str | None,
+               purpose: str, elapsed: float) -> None:
+    """Cache statistics for the console and /cache_stats. 0 cached turn
+    after turn means something is breaking the stable prefix. Shared by the
+    normal and the streaming calls (Ame's replies stream)."""
+    try:
+        usage = usage or {}
+        prompt_tokens = usage.get("prompt_tokens", 0)
+        # OpenAI reports cached tokens under prompt_tokens_details; DeepSeek and
+        # others use top-level fields. Field names change without notice, so a
+        # miss degrades to 0.
+        details = usage.get("prompt_tokens_details") or {}
+        cached = details.get("cached_tokens")
+        cache_source = "prompt_tokens_details.cached_tokens"
+        if not cached:
+            for alt in ("prompt_cache_hit_tokens", "cached_tokens",
+                        "cache_read_input_tokens"):
+                if usage.get(alt):
+                    cached = usage[alt]
+                    cache_source = alt
+                    break
+        cached = cached or 0
+        completion = usage.get("completion_tokens", 0)
+        pct = (cached / prompt_tokens * 100) if prompt_tokens else 0.0
+        LAST_CACHE_STATS.update({
+            "provider": provider,
+            "prompt_tokens": prompt_tokens,
+            "cached_tokens": cached,
+            "uncached_tokens": prompt_tokens - cached,
+            "completion_tokens": completion,
+            "cache_hit_pct": round(pct, 1),
+            "cache_source": cache_source if cached else "not reported by the provider",
+            "model": model,
+            "finish_reason": finish,
+        })
+        print(f"[llm] ← {purpose}: {elapsed:.1f}s, finish={finish or '?'}")
+        print(
+            f"[cache:{provider}] input {prompt_tokens} | cached {cached} "
+            f"({pct:.0f}%) | new {prompt_tokens - cached} | "
+            f"output {completion}"
+            + ("" if cached else " | (the provider reported no cache in "
+                                "any known field)")
+        )
+    except Exception as e:
+        print(f"[cache] couldn't read usage: {type(e).__name__}: {e}")
 
 
 def _resolve_provider_config(provider: str | None, model: str | None) -> tuple[str, str, str, str]:
@@ -209,49 +256,8 @@ def call_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
         print("[truncated] finish_reason=length — the reply was cut by "
               "max_tokens; the sprite tag was probably lost this turn.")
 
-    # Cache statistics: 0 cached turn after turn means something is breaking
-    # the stable prefix. Engines that don't report it just show 0%.
-    try:
-        usage = data.get("usage", {}) or {}
-        prompt_tokens = usage.get("prompt_tokens", 0)
-        # OpenAI reports cached tokens under prompt_tokens_details; DeepSeek and
-        # others use top-level fields. Both are read; cache_source says which one
-        # answered. Field names change without notice, so a miss degrades to 0.
-        details = usage.get("prompt_tokens_details") or {}
-        cached = details.get("cached_tokens")
-        cache_source = "prompt_tokens_details.cached_tokens"
-        if not cached:
-            for alt in ("prompt_cache_hit_tokens", "cached_tokens",
-                        "cache_read_input_tokens"):
-                if usage.get(alt):
-                    cached = usage[alt]
-                    cache_source = alt
-                    break
-        cached = cached or 0
-        completion = usage.get("completion_tokens", 0)
-        pct = (cached / prompt_tokens * 100) if prompt_tokens else 0.0
-        LAST_CACHE_STATS.update({
-            "provider": provider,
-            "prompt_tokens": prompt_tokens,
-            "cached_tokens": cached,
-            "uncached_tokens": prompt_tokens - cached,
-            "completion_tokens": completion,
-            "cache_hit_pct": round(pct, 1),
-            "cache_source": cache_source if cached else "not reported by the provider",
-            "model": payload["model"],
-            "finish_reason": finish,
-        })
-        print(f"[llm] ← {purpose}: {time.time() - t_start:.1f}s, "
-              f"finish={finish or '?'}")
-        print(
-            f"[cache:{provider}] input {prompt_tokens} | cached {cached} "
-            f"({pct:.0f}%) | new {prompt_tokens - cached} | "
-            f"output {completion}"
-            + ("" if cached else " | (the provider reported no cache in "
-                                "any known field)")
-        )
-    except Exception as e:
-        print(f"[cache] couldn't read usage: {type(e).__name__}: {e}")
+    _log_usage(provider, payload["model"], data.get("usage") or {}, finish,
+               purpose, time.time() - t_start)
 
     content = (choice.get("message") or {}).get("content") or ""
     if not content.strip():
@@ -376,7 +382,6 @@ def stream_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
     if not got_text:
         yield from fallback(f"empty stream, finish={finish}")
         return
-    print(f"[llm] ← {purpose}: {time.time() - t_start:.1f}s, finish={finish or '?'}"
-          + (f", output {usage.get('completion_tokens')} tokens" if usage else ""))
+    _log_usage(provider, model_name, usage, finish, purpose, time.time() - t_start)
     if finish == "length":
         print("[truncated] finish_reason=length — the reply was cut by max_tokens.")

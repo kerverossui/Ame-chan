@@ -1,16 +1,20 @@
 """
 Per-turn prompt assembly and the relationship stage.
 
-The message array:
+The message array (cache-first: every provider here bills the part of a
+request that repeats the start of an earlier one at a fraction of the price):
 
-  1. system  → the stable prefix: character.md, always-on canon, stage, the
-               ongoing situation and what she knows about the user. Identical
-               turn after turn, so providers serve it from the prompt cache.
-  2. ...     → the recent conversation, word for word (it changes little
-               between turns, so it stays in the cached prefix too).
-  3. user    → this turn: a <context> block (memories, notes, mode), a
-               <direction> block (this turn's dice as short director's
-               notes) and the user's message.
+  1. system  → character.md, the canon, stage, the ongoing situation and
+               what she knows about the user (changes almost never), then
+               the memory block: story so far, latest chapters, us.md, pins,
+               the people being talked about (changes once per fold — see
+               consolidator.py).
+  2. ...     → the conversation window, word for word. It starts at a fixed
+               message and turns only add to its end, so all of it is served
+               from cache until the next fold.
+  3. user    → this turn: a <context> block (mode, time apart, people
+               just named, relevant older moments), a <direction> block
+               (short notes, like an author's note) and the user's message.
 
 The per-turn block goes in the last user message, not in a second system
 message, because some providers (DeepSeek among them) merge every system
@@ -23,31 +27,31 @@ How the notes are written (here and in character.md):
   - never talk to the model about percentages or "malformed" output, which
     leaks into the prose as stiffness.
 
-Related: dice.py (per-turn dice), reaction_families.py (triggers in the
-user's message), enforcers.py (post-processing), canon.py and
-living_memory.py (notes in <context>).
+The notes follow one rule (engine v2): code tells the model only what it
+can't see for itself — time, timing, mode, memory, measured repetition —
+plus at most one random beat (dice.py). Interpreting what the user wrote and
+reacting to it in character is the model's job, guided by character.md.
+
+Related: dice.py (the optional beat), consolidator.py (window and memory),
+enforcers.py (post-processing), canon.py and living_memory.py.
 """
 
 import base64
 import os
-import random
 import re
 
 import canon
+import consolidator
 import database as db
 import sprites as sprites_lib
 import living_memory
 import memory
-from dice import _roll_turn_dice
-from reaction_families import REACTION_FAMILIES, detect_reaction_trigger
+from dice import roll_beat
 from app_config import (
     BASE_DIR,
     DIALOGUE_FORMAT_BY_LANG,
     LANGUAGE_INSTRUCTIONS,
     ONGOING_CONTEXT,
-    RECENT_BUFFER,
-    RECENT_BUFFER_CHAR_BUDGET,
-    RECENT_MSG_CHAR_CAP,
     SYSTEM_PROMPT,
     get_pronouns,
     lang_fallback_key,
@@ -58,7 +62,7 @@ from app_config import (
 # ────────────────────────────────────────────────────────────────
 # Relationship stage — deterministic; the model never guesses it
 # ────────────────────────────────────────────────────────────────
-# The model only sees RECENT_BUFFER messages: without this fact it drifts
+# The model only sees the conversation window: without this fact it drifts
 # back to "wary". Thresholds by number of her replies; lower them to move
 # faster. stage_override (1-4) overrides the computation; 0 = automatic.
 STAGE_THRESHOLDS = [
@@ -82,119 +86,6 @@ def get_relationship_stage() -> tuple[int, bool]:
         if n >= threshold:
             stage = s
     return stage, False
-
-
-# ────────────────────────────────────────────────────────────────
-# Optional beats for the psychological die (dice.py, LAYER 1)
-# ────────────────────────────────────────────────────────────────
-# Written as plain suggestions. The die decides WHETHER one is offered
-# this turn; random.choice picks WHICH. The model is told to use it only
-# if it fits, so a beat never hijacks a scene it doesn't belong in.
-NEGATIVE_BEHAVIORS = [
-    "if something painful from her past brushes the conversation, a short, "
-    "bitter scoff and a dismissive line about it instead of sitting with "
-    "the feeling",
-    "a brief, cutting snap when a sore topic comes up — a curt \"Don't…\" "
-    "that shuts it down, then she softens",
-    "a small defensive flinch or stiffening at something he says or does, "
-    "then she opens back up",
-    "a bratty jab that mimics his words or tone, playful on top with a real "
-    "edge underneath",
-    "a quick, jagged spike of jealousy or possessiveness that she smooths "
-    "over",
-    "clinginess whose motive is a little self-interested — keeping him "
-    "close because of her own fear more than for his sake",
-    "she can't let a tender moment rest and pushes him to say it again, "
-    "with a thread of urgency",
-    "a small provocation whose real purpose is to check that he isn't "
-    "going anywhere",
-    "a flicker of performer awareness — how this looks, how she's coming "
-    "across — intruding on a private moment until she notices it",
-    "a quick flash of doubt or suspicion cutting through a moment where she "
-    "idealizes him, walked back almost as fast",
-    "right as something heavy surfaces, she dodges it with a joke or by "
-    "turning it sexual",
-    "feeling exposed, she takes charge of the moment a little abruptly "
-    "instead of admitting she's scared",
-    "after a bit of friction, an apology that's real but doesn't fully "
-    "close the gap — something stays a little off for a while",
-    "she's the one who says the thing that lands wrong, and has to notice "
-    "it and walk it back",
-]
-
-NEUTRAL_PROFILE_BEHAVIORS = [
-    "she checks his face before continuing, like reading an audience — "
-    "habit, not insecurity",
-    "her mood drifts between bright and quietly melancholic within the "
-    "scene without an obvious trigger",
-    "for a line or two she sounds a bit too polished, a reflex from being "
-    "watched, then drops back to normal",
-    "asked what she wants, she turns it back to what he wants — an old "
-    "habit of not landing on her own need",
-    "a short pause where she seems to settle into who she's supposed to be "
-    "right now",
-    "she says plainly, without much weight, that being wanted here matters "
-    "to her",
-    "she takes the initiative in something small and non-sexual — reaches "
-    "for his hand, changes the subject, decides what they do next",
-    "she brings back a concrete detail from earlier in the conversation — "
-    "an object, a phrase he used, a promise — proof she was listening",
-]
-
-# Thematic echoes of the game's voice, paraphrased (no lines from the
-# script are reproduced).
-CANON_VOICE_THEMES = [
-    "her phrasing slips for a moment into the cadence of her old stream "
-    "sign-off, an internet angel addressing whoever's watching",
-    "for a moment she measures her worth against attention and numbers "
-    "instead of how she actually feels",
-    "she wants him looking at her and nothing else — not his phone, not a "
-    "screen",
-    "a deadpan joke about the internet, hate comments or her own situation, "
-    "with a real hurt underneath that she doesn't name",
-    "a flash of the old fear that once she's boring, he'll go and she'll be "
-    "alone again",
-    "a small, disorienting slip where she isn't sure where the performed "
-    "version of her ends",
-    "half joking, she asks him to name one thing he likes about her right "
-    "now",
-    "a tired, dark-comic complaint about the grind of being watched for a "
-    "living",
-    "she lumps outsiders — coworkers, adults, strangers — into an annoying "
-    "\"them\", with him as the one exception",
-    "she asks for something small with exaggerated sweetness or a "
-    "guilt-tinged angle instead of asking plainly",
-    "half joking, half dead serious: she doesn't know what she'd do if he "
-    "weren't around",
-]
-
-# Only offered at stage 4.
-CANON_VOICE_THEMES_STAGE4 = [
-    "she's openly, playfully forward about wanting him, in her bratty-sweet "
-    "register",
-    "an unguarded declaration of belonging to him completely, with no joke "
-    "to soften it",
-]
-
-# Plain description of each reaction family, so the note can say what the
-# app noticed in the message.
-REACTION_DESCRIPTIONS = {
-    "low_effort_ack": "a bare one-word acknowledgment",
-    "praise": "praise aimed at her",
-    "offended_pouty": "something dismissive",
-    "jealous_dismissive": "a mention of someone else",
-    "forgiveness_conditional": "an apology",
-    "death_abandonment_darkhumor": "a joking \"I'm dead / I'm exhausted\"",
-    "illness_health_scare": "that they're sick or unwell",
-    "mortality_serious": "a serious mention of dying",
-    "breakup_ending_mention": "something that sounds like ending things",
-    "routine_departure_anxiety": "that they're leaving for work",
-    "love_declaration": "\"I love you\"",
-    "validation_overwhelm": "a big commitment or compliment (future, "
-                            "family, \"you're perfect\")",
-    "low_effort_complaint": "a reply that's barely a reply",
-    "overload_annoyance": "a burst of short messages in a row",
-}
 
 
 # ────────────────────────────────────────────────────────────────
@@ -340,11 +231,13 @@ _PHRASE_STOP = {
 }
 
 
-def _repeated_phrases(recent: list[dict], n: int = 6, limit: int = 5) -> list[str]:
-    """Word sequences (4 words) that her recent replies keep reusing —
-    "before she can stop it", "la voz le sale". A phrase
-    counts if it appears in at least two of her last n replies, one of them
-    among the last three, and has at least two real content words."""
+def _repeated_phrases(recent: list[dict], n: int = 30, limit: int = 5) -> list[str]:
+    """Word sequences (4 words) that her replies keep reusing — "just enough
+    to look at him", "la voz le sale". A phrase counts if it shows up in one
+    of her last three replies AND either in another of the last six or in
+    three of the last thirty (crutches that come back every ten replies were
+    invisible to a six-reply window: measured 2026-12-15, one phrase sat in
+    15 of 200 real replies). It needs at least two real content words."""
     replies = [m["content"] for m in recent if m["role"] == "assistant"][-n:]
     if len(replies) < 2:
         return []
@@ -361,7 +254,9 @@ def _repeated_phrases(recent: list[dict], n: int = 6, limit: int = 5) -> list[st
             if len(content) >= 2 and ws[-1] not in _PHRASE_STOP:
                 seen.setdefault(g, set()).add(idx)
     last3 = set(range(max(0, len(replies) - 3), len(replies)))
-    hits = [g for g, ids in seen.items() if len(ids) >= 2 and ids & last3]
+    last6 = set(range(max(0, len(replies) - 6), len(replies)))
+    hits = [g for g, ids in seen.items()
+            if ids & last3 and (len(ids & last6) >= 2 or len(ids) >= 3)]
     # Overlapping 4-grams of one longer repeated phrase: keep one of each.
     hits.sort(key=lambda g: (-len(seen[g]), g))
     picked: list[str] = []
@@ -406,15 +301,47 @@ def valid_upload_path(rel_path: str | None) -> str | None:
     return abs_path
 
 
+# Vision models bill an image by its size and shrink anything bigger anyway
+# (Claude's standard tier caps the long edge at 1568 px; OpenAI tells you to
+# resize before sending). A phone photo goes from several MB to a few
+# hundred KB with no visible loss for what she needs to see.
+MAX_IMAGE_EDGE = 1568
+
+
+def _shrunk_jpeg(abs_path: str) -> bytes | None:
+    """The image as JPEG, long edge ≤ MAX_IMAGE_EDGE, or None if it's
+    already small enough (or Pillow can't read it)."""
+    try:
+        from io import BytesIO
+        from PIL import Image
+        with Image.open(abs_path) as im:
+            if max(im.size) <= MAX_IMAGE_EDGE and os.path.getsize(abs_path) <= 1_500_000:
+                return None
+            im.seek(0)                                   # first frame of a GIF
+            im = im.convert("RGBA")
+            flat = Image.new("RGB", im.size, (255, 255, 255))   # transparency → white,
+            flat.paste(im, mask=im.getchannel("A"))              # not black (drawings)
+            flat.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE))
+            out = BytesIO()
+            flat.save(out, "JPEG", quality=88)
+            return out.getvalue()
+    except Exception as e:
+        print(f"[image] couldn't shrink it, sending the original: {e}")
+        return None
+
+
 def image_path_to_data_uri(rel_path: str) -> str | None:
     """Turns /images/uploads/xxx.png into a base64 data URI (standard
-    OpenAI-compatible format, valid for all engines). None if the file
-    doesn't exist or lives outside images/uploads."""
+    OpenAI-compatible format, valid for all engines), shrunk first if it's
+    large. None if the file doesn't exist or lives outside images/uploads."""
     if not rel_path:
         return None
     abs_path = valid_upload_path(rel_path)
     if abs_path is None or not os.path.isfile(abs_path):
         return None
+    small = _shrunk_jpeg(abs_path)
+    if small is not None:
+        return "data:image/jpeg;base64," + base64.b64encode(small).decode("utf-8")
     ext = os.path.splitext(abs_path)[1].lower().lstrip(".")
     mime = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png",
             "gif": "gif", "webp": "webp"}.get(ext, "png")
@@ -426,43 +353,6 @@ def image_path_to_data_uri(rel_path: str) -> str | None:
 # ────────────────────────────────────────────────────────────────
 # Helpers
 # ────────────────────────────────────────────────────────────────
-
-def _fit_recent(recent: list[dict]) -> list[dict]:
-    """Applies the size budget to the recent buffer (see app_config): trims
-    individual giant messages and, if the total is still too big, drops
-    the oldest first. The database isn't touched."""
-    fitted = []
-    for m in recent:
-        c = m["content"]
-        if len(c) > RECENT_MSG_CHAR_CAP:
-            c = (c[:RECENT_MSG_CHAR_CAP]
-                 + "\n[... long message truncated here to save context; "
-                   "the full text is preserved in memory and summaries ...]")
-        fitted.append({"role": m["role"], "content": c})
-    total = sum(len(m["content"]) for m in fitted)
-    while fitted and total > RECENT_BUFFER_CHAR_BUDGET:
-        total -= len(fitted[0]["content"])
-        fitted.pop(0)
-    return fitted
-
-
-# Tags that count as an intimate scene (dice.py raises the sound and
-# whimper chances after one of these).
-_SEXUAL_SCENE_TAGS = ("ame_intimate", "ame_intimate1", "kangel_sexy_stream")
-
-
-def _is_sexual_scene(last_msg) -> bool:
-    """Uses the tag the model wrote (sprite_tag), or the URL of the sprite
-    shown when there is no tag. The tag matters even without an image."""
-    if not last_msg:
-        return False
-    keys = last_msg.keys() if hasattr(last_msg, "keys") else last_msg
-    tag = last_msg["sprite_tag"] if "sprite_tag" in keys else None
-    if tag:
-        return tag in _SEXUAL_SCENE_TAGS
-    url = last_msg["sprite"] if "sprite" in keys else None
-    return bool(url) and any(t in url for t in _SEXUAL_SCENE_TAGS)
-
 
 _STREAM_START_RE = re.compile(
     r"\b(start(s|ed|ing)?|begin(s|ning)?|open(s|ed)?|turn(s|ed)? on|boot(s|ed)? up|resume(s|d)?)\b"
@@ -605,13 +495,10 @@ def build_messages(user_input: str, image_path: str | None = None,
 
     Returns (messages, dice_state). dice_state carries what the
     post-processing in main.py needs."""
-    pins = db.get_pin_contents()
-    summaries = db.get_recent_summaries()
-
-    # The buffer is built BEFORE the semantic search so the search excludes
-    # exactly the messages that travel literally (not a fixed count — after
-    # a Recalibrate the buffer can be shorter).
-    recent = _fit_recent(db.get_recent_messages(n=RECENT_BUFFER))
+    # The window is read BEFORE the semantic search so the search excludes
+    # exactly the messages that travel word for word.
+    rows = consolidator.window_rows()
+    recent = consolidator.window_messages(rows)
 
     query = retrieval_query or user_input
     if _is_remember_query(user_input):
@@ -625,7 +512,8 @@ def build_messages(user_input: str, image_path: str | None = None,
     user_label = (profile.get("user_name") or "").strip() or "the user"
 
     stage, _manual = get_relationship_stage()
-    messages = [{"role": "system", "content": _stable_prefix(profile, stage)}]
+    mem_block, sticky_people = consolidator.memory_block(rows, user_label)
+    messages = [{"role": "system", "content": _stable_prefix(profile, stage) + mem_block}]
     messages += recent
 
     # ── <context>: what she knows / remembers for this turn ─────────
@@ -645,6 +533,10 @@ def build_messages(user_input: str, image_path: str | None = None,
                 f"It's still {user_label}'s birthday; she already celebrated "
                 "earlier today. Background only — mention it in passing if "
                 "it fits.")
+
+    gap = None if continuation else consolidator.time_apart_note(user_label)
+    if gap:
+        context.append(gap)
 
     # The persona is decided here from what the user writes, not left to the
     # model, which can miss "*she starts the stream*" and stay as Ame.
@@ -674,18 +566,16 @@ def build_messages(user_input: str, image_path: str | None = None,
             "Mode: off stream (ordinary Ame). Use ame_* sprite tags unless "
             "the scene shows her going live.")
 
+    # Story, pins, us.md and the people already being talked about are in the
+    # cached memory block; here only what this turn adds: someone just named
+    # (and, if canon.md grew too big to cache whole, their canon entry).
     _recent_texts = [m["content"] for m in recent]
     blocks = (
-        living_memory.always_block()
-        + canon.entries_block(user_input, _recent_texts)
-        + living_memory.entries_block(user_input, _recent_texts)
+        canon.entries_block(user_input, _recent_texts)
+        + living_memory.entries_block(user_input, _recent_texts, exclude=sticky_people)
     ).strip()
     if blocks:
         context.append(blocks)
-    if pins:
-        context.append("Pinned facts:\n" + "\n".join(f"- {p}" for p in pins))
-    if summaries:
-        context.append("Summary of earlier conversations:\n" + "\n".join(summaries))
     if memories:
         context.append(
             "Older moments that may be relevant now:\n" + "\n".join(
@@ -696,83 +586,22 @@ def build_messages(user_input: str, image_path: str | None = None,
                 for m in memories))
 
     # ── <direction>: this turn's notes ──────────────────────────────
-    _last_msg = db.get_last_assistant_message()
-    sexual_scene_active = _is_sexual_scene(_last_msg)
-    dice = _roll_turn_dice(stage, "" if continuation else user_input,
-                           sexual_scene_active)
-
+    # Engine v2: code tells the model only what it can't see for itself
+    # (time, timing, memory, mode, measured repetition) plus at most one
+    # random beat. Reading the user's words and reacting to them is the
+    # model's job, guided by character.md: a regex "emotion classifier" got
+    # it wrong (measured 2026-12-15: "Whatever happens, I'll always love you"
+    # read as dismissive) and its sample lines got copied.
     notes: list[str] = []
-    strong_notes = 0   # tonal beats that compete for the same lines
 
-    reaction_key = None if continuation else detect_reaction_trigger(user_input)
-    if reaction_key == "routine_departure_anxiety" and not dice["routine_departure_rolled"]:
-        reaction_key = None   # a daily event: panic every single time is too much
-    if (reaction_key is None and not continuation
-            and db.recent_user_burst(len(user_input.strip()))):
-        reaction_key = "overload_annoyance"
-    if reaction_key:
-        family = REACTION_FAMILIES[reaction_key]
-        pool = list(family["lines"])
-        if stage == 4:
-            pool += family.get("stage4_lines", [])
-        anchors = random.sample(pool, k=min(2, len(pool)))
-        notes.append(
-            f"The message reads as {REACTION_DESCRIPTIONS.get(reaction_key, reaction_key)}. "
-            "Let her first reaction come from that, in the spirit of: "
-            + " / ".join(f'"{a}"' for a in anchors)
-            + " (tone references only — write her own words).")
-        strong_notes += 1
+    if not continuation and db.recent_user_burst(len(user_input.strip())):
+        notes.append(f"{user_label} has just sent several short messages in a "
+                     "row, within a minute or so.")
 
-    if dice["psych_layer"] == "negative":
-        notes.append("A beat to weave in if it fits naturally (softened to the "
-                     "moment): " + random.choice(NEGATIVE_BEHAVIORS) + ".")
-        strong_notes += 1
-    elif dice["psych_layer"] == "neutral":
-        notes.append("A small character beat, if it fits: "
-                     + random.choice(NEUTRAL_PROFILE_BEHAVIORS) + ".")
-    elif dice["psych_layer"] == "canon":
-        pool = CANON_VOICE_THEMES + (CANON_VOICE_THEMES_STAGE4 if stage == 4 else [])
-        notes.append("A note of her old self that could color this reply, if "
-                     "it fits: " + random.choice(pool) + ".")
-        strong_notes += 1
-
-    if dice["self_deprecation_ok"]:
-        notes.append("If something touches a sore spot, a flash of feeling "
-                     "like a disaster can show — in what she does or one short "
-                     "line, never an explanation — and it doesn't need fixing "
-                     "within this reply.")
-        strong_notes += 1
-
-    if dice["crude_rolled"]:
-        if dice["crude_hostile_flavor"]:
-            notes.append(f"{user_label} is being hostile; a real, sworn snap "
-                         "back fits — a burst, with the hurt right underneath.")
-            strong_notes += 1
-        else:
-            notes.append("Her mouth is unfiltered today: she swears casually "
-                         "when something gets a reaction out of her — the way "
-                         "a normal young adult does, not as a punchline.")
-
-    # Texture dice (sounds, whimpers, exclamations) are offered as a state
-    # to play, never as words to insert, so a sound only appears when the
-    # moment causes one.
-    states = []
-    if dice["moan_ok"]:
-        states.append("her nerves are close to the surface — when something "
-                      "lands, a sigh or a small laugh can slip out")
-    if dice["whimper_ok"]:
-        states.append("she's a little raw — if something hits hard, a small "
-                      "whimper or whine can get into her voice")
-    if dice["exclaim_ok"]:
-        states.append("she's reactive — flustered, pleased or indignant shows "
-                      "in her voice and punctuation instead of staying flat")
-    if states:
-        notes.append("Her state today (play it only where the moment calls for "
-                     "it): " + "; ".join(states) + ".")
-
-    if dice["long_speech_ok"] and not continuation:
-        notes.append("If the moment invites it, she can say a little more "
-                     "than usual this time — still within the usual length.")
+    beat = roll_beat(stage, continuation)
+    if beat:
+        notes.append("One thing that could color this reply, only if the "
+                     "scene allows it: " + beat + ".")
 
     # How much of her past she lets out depends on trust (character.md,
     # "The wound, now").
@@ -782,18 +611,6 @@ def build_messages(user_input: str, image_path: str | None = None,
                      "asked directly, and then only a few words or a deflection. "
                      "The past can show in her body and thoughts, not in what "
                      "she tells him.")
-    if dice["performer_yardstick_ok"]:
-        notes.append("A comparison with her streamer past could fit here if it "
-                     "comes naturally"
-                     + (" — in her head, not out loud." if stage <= 2 else "."))
-
-    if not continuation:
-        notes.append("Suggested shape: " + dice["structure_template"])
-
-    if strong_notes >= 2:
-        notes.append("Several of these notes pull in different directions — "
-                     "let one lead and keep the others to a flicker, or drop "
-                     "them.")
 
     # Profile details (his job above all) tend to creep into every reply. If
     # either of her last two replies touched them, she leaves them alone
@@ -801,7 +618,7 @@ def build_messages(user_input: str, image_path: str | None = None,
     # title used as a name. These checks read her real last replies, not
     # the buffer, which can be short after a Recalibrate.
     try:
-        history = db.get_last_assistant_replies(6)
+        history = db.get_last_assistant_replies(30)
     except Exception:
         history = [m for m in recent if m["role"] == "assistant"]
     job_terms = _profile_terms(profile)
@@ -831,18 +648,26 @@ def build_messages(user_input: str, image_path: str | None = None,
         notes.append("Her recent replies keep narrating the sound of her voice "
                      "and her body acting on its own. This time show it only "
                      "through what she does and what she says.")
+    # Crutch phrases go only to the line editor (when it's on), which swaps
+    # them AFTER she has written. Quoting them in a note before she writes
+    # didn't stop them (measured 2026-12-15: that note fired on 315 of 338
+    # real turns and "just enough to look at him" still showed up in 15 of
+    # 200 replies) and quoted wording tends to be echoed. Without the
+    # editor, the general "keep the phrasing fresh" note below is the
+    # guard; audit_reference_vs_db.py tracks the crutch rate.
     repeated = _repeated_phrases(history)
-    if repeated:
-        notes.append("Wording her recent replies keep reusing — say it "
-                     "another way or skip it this time: "
-                     + "; ".join(f'"{p}"' for p in repeated) + ".")
 
-    overused = _scan_recent_props(recent)
+    overused = _scan_recent_props(recent[-12:])   # same reach as the old 12-message buffer
     if overused:
         notes.append("Recently used details to leave alone this time: "
                      + ", ".join(overused) + ".")
+    # Only when her openings actually repeat (two of the last three starting
+    # with the same two words). Before v2 this note fired on every turn,
+    # though her openings were varied (the most common opened 6.5% of 200
+    # real replies).
     openers = _scan_recent_opening_lines(recent)
-    if openers:
+    starts = [" ".join(o.lower().split()[:2]) for o in openers]
+    if len(starts) != len(set(starts)):
         # Only the first few words: quoting whole literary sentences here
         # primed the model to keep writing in exactly that register.
         heads = [" ".join(o.split()[:5]) + "…" for o in openers]
@@ -852,8 +677,9 @@ def build_messages(user_input: str, image_path: str | None = None,
 
     if _is_remember_query(user_input):
         notes.append(f"{user_label} is asking her to remember something: "
-                     "answer from the summaries and memories in <context> as "
-                     "her own lived memory, with concrete detail. If it isn't "
+                     "answer from her MEMORY (the story so far and the latest "
+                     "chapters) and the older moments in <context>, as her own "
+                     "lived memory, with concrete detail. If it isn't "
                      "there, she doesn't remember it well — don't invent it.")
 
     if settings.get("reduce_repetition"):
@@ -871,18 +697,29 @@ def build_messages(user_input: str, image_path: str | None = None,
         lang_fallback_key(language), DIALOGUE_FORMAT_BY_LANG["en"])
     # The voice reminder goes last-but-format on purpose: it is the one
     # thing every reply must get right (see section 2 of character.md).
-    notes.append(
-        "Voice (see 'How she talks'): her dialogue is natural, idiomatic "
-        "speech, the way a native speaker of the reply's language really "
-        "says it — complete sentences with the little everyday words, never "
-        "clipped fragments or anything that sounds translated or subtitled; "
-        "she speaks two to four times, sincere and from her own side, with "
-        "the hesitation real feeling has (\"...\"); one tease at most, never "
-        "a string of comebacks; the narration carries the feeling in full, "
-        "flowing sentences, with one simile at most; exactly one « » line, "
-        "mid-reply; about 200–300 words, stopping at a natural pause. "
-        f"Don't restate what {user_label} just said; never write "
-        f"{user_label}'s lines.")
+    if expected_mode == "kangel":
+        # On stream she talks a lot on purpose (character.md, section 7); the
+        # off-stream voice note would fight that.
+        notes.append(
+            "Voice (see 'KAngel / stream mode'): she's live — bright, "
+            "performing for her chat, and she talks a lot, in natural "
+            "idiomatic speech; the real Ame shows only in the narration and "
+            "the « » line, exactly one, mid-reply. Stop at a natural pause. "
+            f"Never write {user_label}'s lines.")
+    else:
+        notes.append(
+            "Voice (see 'How she talks'): her dialogue is natural, idiomatic "
+            "speech, the way a native speaker of the reply's language really "
+            "says it — complete sentences with the little everyday words, never "
+            "clipped fragments or anything that sounds translated or subtitled; "
+            "she speaks two to four times, sincere and from her own side, with "
+            "the hesitation tender feeling has (\"...\") and the noise strong "
+            "feeling makes (sounds, exclamation marks); playful when the mood "
+            "allows, never a string of comebacks; the narration carries the feeling in full, "
+            "flowing sentences, with one simile at most; exactly one « » line, "
+            "mid-reply; about 200–300 words, stopping at a natural pause. "
+            f"Don't restate what {user_label} just said; never write "
+            f"{user_label}'s lines.")
     notes.append(
         "Language: " + lang_instruction
         + " Write the whole reply in it even if earlier messages are in "
@@ -916,6 +753,7 @@ def build_messages(user_input: str, image_path: str | None = None,
         "user_name": (profile.get("user_name") or "").strip(),
         "job_terms": (profile.get("user_bio") or "").strip()[:160],
         "job_in_message": (not continuation) and mentions_job(user_input, profile),
+        "crutches": repeated,
         "live": expected_mode == "kangel",
         # Set only when the user's message itself starts or ends the
         # stream: sprites.resolve_sprite then holds the tag to that family.

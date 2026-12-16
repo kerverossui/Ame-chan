@@ -20,13 +20,56 @@ treated as remote, and AME_TRUST_LOCALHOST=0 forces the key for everyone.
 """
 
 import hmac
+import ipaddress
 import os
+from urllib.parse import urlsplit
 
 COOKIE = "ame_key"
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 _PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip")
 # Always reachable: the login itself and the launcher's health check.
 _OPEN_PATHS = {"/login", "/onboarding_status"}
+
+
+# ── Browser attacks on a local server ────────────────────────────────────
+# Any web page open in the same browser can send requests to
+# http://127.0.0.1:8000. Two standard defenses (OWASP / MDN):
+#  · DNS rebinding: a hostile domain re-pointed to 127.0.0.1 becomes "same
+#    origin" with the app. Only requests addressed to an IP, to localhost or
+#    to a name listed in AME_ALLOWED_HOSTS are served.
+#  · CSRF: a hostile page can't read the answers, but it can still POST
+#    (spend credit, recalibrate, upload). Writes coming from another origin
+#    are refused, by the browser's own Sec-Fetch-Site / Origin headers.
+
+def _hostname(host_header: str) -> str:
+    return (urlsplit("//" + host_header).hostname or "").lower()
+
+
+def host_ok(request) -> bool:
+    host = _hostname(request.headers.get("host", ""))
+    # "testserver" is the name FastAPI's test client uses.
+    if not host or host in ("localhost", "testserver") or host.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    allowed_names = {h.strip().lower() for h in
+                     os.environ.get("AME_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    return host in allowed_names
+
+
+def cross_site_write(request) -> bool:
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return False
+    site = request.headers.get("sec-fetch-site", "")
+    if site:
+        return site not in ("same-origin", "none")
+    origin = request.headers.get("origin", "")
+    if not origin or origin == "null":
+        return bool(origin)              # no browser origin (curl, launcher): fine
+    return urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
 
 
 def access_key() -> str:

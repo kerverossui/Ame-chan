@@ -119,8 +119,11 @@ def init_db():
             qwen_thinking INTEGER DEFAULT 0,
             deepseek_thinking INTEGER DEFAULT 0,
             birthday_greeted_year INTEGER DEFAULT 0,
-            defaults_rev INTEGER DEFAULT 2,
-            polish_speech INTEGER DEFAULT 1
+            defaults_rev INTEGER DEFAULT 3,
+            polish_speech INTEGER DEFAULT 0,
+            window_start_id INTEGER DEFAULT -1,
+            story_so_far TEXT DEFAULT '',
+            her_state TEXT DEFAULT ''
         );
         """)
         conn.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
@@ -196,6 +199,12 @@ def init_db():
             ("birthday_greeted_year", "ALTER TABLE settings ADD COLUMN birthday_greeted_year INTEGER DEFAULT 0"),
             ("defaults_rev", "ALTER TABLE settings ADD COLUMN defaults_rev INTEGER DEFAULT 0"),
             ("polish_speech", "ALTER TABLE settings ADD COLUMN polish_speech INTEGER DEFAULT 1"),
+            # The conversation window (consolidator.py). -1 = not set up yet:
+            # consolidator.init() places it where the old memory left off.
+            ("window_start_id", "ALTER TABLE settings ADD COLUMN window_start_id INTEGER DEFAULT -1"),
+            ("story_so_far", "ALTER TABLE settings ADD COLUMN story_so_far TEXT DEFAULT ''"),
+            # How she's doing inside, rewritten at every fold (consolidator.py).
+            ("her_state", "ALTER TABLE settings ADD COLUMN her_state TEXT DEFAULT ''"),
         ]:
             if col not in set_cols:
                 conn.execute(ddl)
@@ -205,6 +214,11 @@ def init_db():
         rev = conn.execute("SELECT COALESCE(defaults_rev, 0) r FROM settings WHERE id = 1").fetchone()["r"]
         if rev < 2:
             conn.execute("UPDATE settings SET deepseek_thinking = 0, defaults_rev = 2 WHERE id = 1")
+        if rev < 3:
+            # Engine v2: the line editor (a second call to the main model on
+            # every turn) starts off until a before/after measurement shows
+            # it helps. It can be switched back on in Settings.
+            conn.execute("UPDATE settings SET polish_speech = 0, defaults_rev = 3 WHERE id = 1")
 
 
 # ────────────────────────────────────────────────────────────────
@@ -242,20 +256,78 @@ def update_message_embedding(msg_id: int, embedding: bytes):
         )
 
 
-def get_recent_messages(n: int) -> list[dict]:
-    """The last n messages after the last Recalibrate. Older messages are
-    still in the history, the summaries and semantic search; they just stop
-    being sent word for word."""
+def get_window_rows(start_id: int) -> list[sqlite3.Row]:
+    """The conversation window: every message after start_id, oldest first."""
+    with db_ctx() as conn:
+        return conn.execute(
+            "SELECT id, role, content, ts FROM messages WHERE id > ? ORDER BY id ASC",
+            (start_id,),
+        ).fetchall()
+
+
+def get_window_start() -> int:
+    """Id of the last message folded into memory (-1 = not set up yet)."""
     with db_ctx() as conn:
         row = conn.execute(
-            "SELECT COALESCE(buffer_reset_id, 0) r FROM settings WHERE id = 1"
+            "SELECT COALESCE(window_start_id, -1) w FROM settings WHERE id = 1"
         ).fetchone()
-        floor_id = row["r"] if row else 0
-        rows = conn.execute(
-            "SELECT role, content FROM messages WHERE id > ? ORDER BY id DESC LIMIT ?",
-            (floor_id, n),
-        ).fetchall()
-    return list(reversed([{"role": r["role"], "content": r["content"]} for r in rows]))
+    return row["w"] if row else -1
+
+
+def set_window_start(msg_id: int):
+    with db_ctx() as conn:
+        conn.execute("UPDATE settings SET window_start_id = ? WHERE id = 1", (int(msg_id),))
+
+
+def get_story_so_far() -> str:
+    with db_ctx() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(story_so_far, '') s FROM settings WHERE id = 1"
+        ).fetchone()
+    return row["s"] if row else ""
+
+
+def set_story_so_far(text: str):
+    with db_ctx() as conn:
+        conn.execute("UPDATE settings SET story_so_far = ? WHERE id = 1", (text or "",))
+
+
+def get_her_state() -> str:
+    with db_ctx() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(her_state, '') s FROM settings WHERE id = 1"
+        ).fetchone()
+    return row["s"] if row else ""
+
+
+def set_her_state(text: str):
+    with db_ctx() as conn:
+        conn.execute("UPDATE settings SET her_state = ? WHERE id = 1", (text or "",))
+
+
+def ts_before(msg_id: int) -> float | None:
+    """Timestamp of the message just before msg_id."""
+    with db_ctx() as conn:
+        row = conn.execute("SELECT ts FROM messages WHERE id < ? ORDER BY id DESC LIMIT 1",
+                           (msg_id,)).fetchone()
+    return row["ts"] if row else None
+
+
+def last_message_ts() -> float | None:
+    with db_ctx() as conn:
+        row = conn.execute("SELECT MAX(ts) t FROM messages").fetchone()
+    return row["t"] if row else None
+
+
+def max_message_id() -> int:
+    with db_ctx() as conn:
+        return conn.execute("SELECT COALESCE(MAX(id), 0) m FROM messages").fetchone()["m"]
+
+
+def last_summary_end() -> int:
+    with db_ctx() as conn:
+        return conn.execute(
+            "SELECT COALESCE(MAX(range_end), 0) e FROM summaries").fetchone()["e"]
 
 
 def get_last_assistant_replies(n: int) -> list[dict]:
@@ -293,19 +365,21 @@ def recent_user_burst(current_len: int, n: int = 3, window_seconds: float = 90.0
 
 
 def recalibrate_buffer() -> dict:
-    """Cuts the literal buffer at the most recent message and resets the
-    sprite counters. Returns how many messages left the window."""
+    """Starts the conversation window after the most recent message and
+    resets the sprite counters. Returns how many messages left the window.
+    Nothing is deleted: the caller folds them into memory first."""
     with db_ctx() as conn:
         last_id = conn.execute(
             "SELECT COALESCE(MAX(id), 0) m FROM messages"
         ).fetchone()["m"]
         prev = conn.execute(
-            "SELECT COALESCE(buffer_reset_id, 0) r FROM settings WHERE id = 1"
+            "SELECT MAX(COALESCE(window_start_id, 0), COALESCE(buffer_reset_id, 0)) r "
+            "FROM settings WHERE id = 1"
         ).fetchone()["r"]
         conn.execute(
-            "UPDATE settings SET buffer_reset_id = ?, assistant_turn_count = 0, "
-            "last_sprite_turn = 0 WHERE id = 1",
-            (last_id,),
+            "UPDATE settings SET window_start_id = ?, buffer_reset_id = ?, "
+            "assistant_turn_count = 0, last_sprite_turn = 0 WHERE id = 1",
+            (last_id, last_id),
         )
         cleared = conn.execute(
             "SELECT COUNT(*) c FROM messages WHERE id > ? AND id <= ?", (prev, last_id)
@@ -527,17 +601,6 @@ def save_summary(range_start: int, range_end: int, content: str):
             "INSERT INTO summaries (range_start, range_end, content, ts) VALUES (?, ?, ?, ?)",
             (range_start, range_end, content, time.time()),
         )
-
-
-def get_unsummarized_rows() -> list[sqlite3.Row]:
-    with db_ctx() as conn:
-        last_end = conn.execute(
-            "SELECT COALESCE(MAX(range_end), 0) e FROM summaries"
-        ).fetchone()["e"]
-        return conn.execute(
-            "SELECT id, role, content FROM messages WHERE id > ? ORDER BY id ASC",
-            (last_end,),
-        ).fetchall()
 
 
 def get_summaries_overview() -> dict:

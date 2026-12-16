@@ -9,21 +9,26 @@ Three layers, each with a different owner:
                     own; you can read and correct them as plain text.
 
 How it grows (memories that get updated, not a history that is re-read in
-full):
-  1. Every CONSOLIDATE_EVERY new messages, in the background, a cheap model
-     reads those messages plus the files of the people who appear in them.
-  2. It returns JSON operations: add a fact, replace one that changed,
-     delete one that is no longer true, or create a file for a new person.
-  3. They are applied with validation. The canon is never touched: a fact
-     that is already canon is not repeated here.
-  4. A file longer than ENTRY_CAP characters is condensed (keeping the
+full — the Mem0 pattern):
+  1. When old messages leave the conversation window, consolidator.py reads
+     them in ONE call to the cheap model, together with the files of the
+     people who appear in them, and gets back the operations for these
+     files along with the summary of that stretch.
+  2. Operations: add a fact, replace one that changed, delete one that is
+     no longer true, or create a file for a new person. They are applied
+     here, with validation. The canon is never touched: a fact that is
+     already canon is not repeated here.
+  3. A file longer than ENTRY_CAP characters is condensed (keeping the
      concrete facts).
+  consolidate() below is the older, facts-only pass. The app no longer runs
+  it on its own; seed_memory.py uses it to build memory from history
+  that existed before living memory.
 
-How it is used every turn:
-  · us.md (the relationship between Ame and the user) is always included.
-  · Any other file is included only when someone names that person, right
-    below their canon entry: the official version first, then what happened
-    with them in this story.
+How it is used (consolidator.py places it):
+  · us.md (the relationship between Ame and the user) is always included,
+    in the memory block that is cached until the window moves.
+  · The files of people named around the start of the window go in that
+    same cached block; anyone else is added to the turn only when named.
 
 Compatibility with installs from before the English rename: the old folder
 memoria/ is moved to memories/, nosotros.md becomes us.md, and files or
@@ -44,10 +49,11 @@ from llm import call_llm
 MEMORY_DIR = os.path.join(BASE_DIR, "memories")
 STATE_PATH = os.path.join(MEMORY_DIR, ".state.json")
 ALWAYS_ENTRY = "us"               # memories/us.md
-CONSOLIDATE_EVERY = 8             # new messages before consolidating
+CONSOLIDATE_EVERY = 8             # seed tool: new messages before consolidating
 ENTRY_CAP = 3500                  # characters; above this a file is condensed
 INPUT_CAP = 24000                 # characters of messages per consolidation
 TURN_BUDGET = 6000                # characters of living-memory files per turn
+STICKY_BUDGET = 6000              # characters of people's files in the cached block
 AUX_MODEL = {"grok": "grok-3-mini", "qwen": "qwen-turbo",
              "deepseek": "deepseek-v4-flash", "gpt": "gpt-5.6-luna"}
 
@@ -179,14 +185,31 @@ def active_entries(current_message: str, recent: list[str]) -> list[dict]:
     return result
 
 
-def entries_block(current_message: str, recent: list[str]) -> str:
-    active = active_entries(current_message, recent)
+def mentioned_in(texts: list[str]) -> list[dict]:
+    """Files (other than us.md) whose person is named anywhere in `texts`,
+    in a stable order (by file name)."""
+    joined = canon._norm("\n".join(texts))
+    return [e for s, e in sorted(entries().items())
+            if s != ALWAYS_ENTRY and e["facts"] and e["pattern"].search(joined)]
+
+
+def render_entries(active: list[dict]) -> str:
     if not active:
         return ""
-    print("[living-memory] entries this turn: " + ", ".join(e["name"] for e in active))
     return ("\n═══ WHAT HAS HAPPENED WITH THEM IN THIS STORY (living memory: newer than "
             "the canon; if something changed, this wins) ═══\n"
             + "\n\n".join(f"【{e['name']}】\n{_facts_text(e)}" for e in active) + "\n")
+
+
+def entries_block(current_message: str, recent: list[str],
+                  exclude: set[str] | frozenset = frozenset()) -> str:
+    """Files of the people named in this turn, minus `exclude` (the slugs
+    already in the cached memory block)."""
+    active = [e for e in active_entries(current_message, recent) if e["slug"] not in exclude]
+    if not active:
+        return ""
+    print("[living-memory] entries this turn: " + ", ".join(e["name"] for e in active))
+    return render_entries(active)
 
 
 # ── Consolidation (background) ─────────────────────────────────────────────
@@ -362,7 +385,7 @@ def init() -> None:
     existing message: 0 on a fresh install, so the story is processed from
     its first message; on a chat that existed before living memory, its past
     isn't re-read on its own (that would spend credit) — see
-    tools/seed_memory.py."""
+    seed_memory.py."""
     _migrate_old_layout()
     if "cursor_id" not in _read_state():
         _save_state({"cursor_id": _max_id(), "ts": time.time()})

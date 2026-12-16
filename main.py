@@ -6,8 +6,10 @@ Run with  uvicorn main:app  (ame_launcher.py does it for you).
     app_config.py     config.md / character.md, constants
     database.py       SQLite storage
     llm.py            calls to the engines (Grok, DeepSeek, Qwen, GPT)
-    memory.py         embeddings, semantic search, summaries
-    canon.py          canon entries (canon.md), injected by name
+    memory.py         embeddings and semantic search
+    consolidator.py   the conversation window and folding old messages into
+                      memory (summary, story so far, living memory)
+    canon.py          canon (canon.md)
     living_memory.py  per-person living memory (memories/)
     sprites.py        sprite library and tag handling
     prompting.py      relationship stage and per-turn prompt
@@ -33,8 +35,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+import consolidator
 import database as db
-import living_memory
 import memory
 import prompting
 import remote_access
@@ -47,7 +49,6 @@ from app_config import (
     OPENING_SCENARIOS,
     opening_for,
     PROVIDER_LABELS,
-    SUMMARY_LEVEL_TO_INTERVAL,
 )
 from llm import LAST_CACHE_STATS, call_llm, stream_llm
 
@@ -130,7 +131,7 @@ def _watch_launcher():
 async def lifespan(app: FastAPI):
     db.init_db()
     _watch_launcher()
-    living_memory.init()   # living-memory cursor before the first message
+    consolidator.init()    # the conversation window (and living memory) before the first message
 
     # The first time, the profile is seeded with whatever config.md has
     profile = db.get_profile()
@@ -169,6 +170,10 @@ async def lifespan(app: FastAPI):
         print("✓ Embedding model ready.")
         threading.Thread(target=memory.index_pending_chunks, daemon=True).start()
 
+    # A window left over its limit (an install from before this engine, or
+    # folds that failed while offline) is caught up in the background.
+    threading.Thread(target=consolidator.consolidate, daemon=True, name="fold").start()
+
     active_provider = settings.get("llm_provider", "grok")
     active_key = settings.get(f"{active_provider}_api_key", "")
     active_model = settings.get(f"{active_provider}_model", "")
@@ -193,12 +198,9 @@ app = FastAPI(title="Ame Companion", lifespan=lifespan)
 _MASK = "••••••••"
 
 
-def _is_local(request: Request) -> bool:
-    return remote_access.is_local(request)
-
-
 @app.middleware("http")
 async def _remote_guard(request: Request, call_next):
+    # (Registered first, so it runs after _browser_guard below.)
     if remote_access.allowed(request):
         return await call_next(request)
     who = request.client.host if request.client else "?"
@@ -214,6 +216,20 @@ async def _remote_guard(request: Request, call_next):
     if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
         return HTMLResponse(remote_access.login_page(), status_code=401)
     return JSONResponse({"detail": "Access key required."}, status_code=401)
+
+
+@app.middleware("http")
+async def _browser_guard(request: Request, call_next):
+    """DNS rebinding and cross-site writes (see remote_access.py)."""
+    if not remote_access.host_ok(request):
+        print(f"[security] refused a request for host {request.headers.get('host')!r} "
+              "(add it to AME_ALLOWED_HOSTS if it's yours)")
+        return JSONResponse({"detail": "Unknown host."}, status_code=403)
+    if remote_access.cross_site_write(request):
+        print(f"[security] refused a cross-site {request.method} {request.url.path} "
+              f"from {request.headers.get('origin') or request.headers.get('sec-fetch-site')}")
+        return JSONResponse({"detail": "Cross-site request refused."}, status_code=403)
+    return await call_next(request)
 
 
 def _set_login_cookie(response, key: str):
@@ -295,7 +311,7 @@ class SettingsIn(BaseModel):
     reasoning_effort: str | None = None     # only applies if llm_provider == grok or gpt
     qwen_thinking: bool | None = None       # only applies if llm_provider == qwen
     deepseek_thinking: bool | None = None   # only applies if llm_provider == deepseek
-    polish_speech: bool | None = None       # rewrite unnatural spoken lines (on by default)
+    polish_speech: bool | None = None       # line editor: a second model call per turn (off by default)
 
 
 class ProfileIn(BaseModel):
@@ -395,13 +411,14 @@ def _enforcer_chain(raw: str, dice_state: dict, continuation: bool = False) -> s
     lang = dice_state["language"]
     raw = enforcers.enforce_language(raw, lang)
     settings = db.get_settings()
-    if settings.get("polish_speech", 1):
+    if settings.get("polish_speech", 0):
         raw = enforcers.humanize_reply(
             raw, lang,
             user_name=dice_state.get("user_name", ""),
             job_terms=dice_state.get("job_terms", ""),
             job_in_message=dice_state.get("job_in_message", False),
-            live=dice_state.get("live", False))
+            live=dice_state.get("live", False),
+            crutches=dice_state.get("crutches"))
     # A continuation belongs to a reply that already has its « » line.
     if not continuation:
         raw = enforcers.enforce_inner_voice(raw, lang)
@@ -490,10 +507,11 @@ def _finish_turn(payload: ChatIn, raw_reply: str, dice_state: dict,
         info = {"versions_n": len(versions), "version_idx": len(versions) - 1}
     background_tasks.add_task(memory.embed_deferred, user_id, payload.message)
     background_tasks.add_task(memory.embed_deferred, assistant_id, reply)
-    background_tasks.add_task(memory.maybe_summarize)
-    background_tasks.add_task(living_memory.consolidate)   # per-person living memory
+    # Folds the oldest messages into memory once the window is full (one
+    # cheap call; most turns it returns at once).
+    background_tasks.add_task(consolidator.consolidate)
     print(f"[turn] reply ready in {time.time() - t0:.1f}s — {len(reply)} chars, "
-          f"sprite tag: {sprite_tag or 'none'}; memory, summary and embeddings "
+          f"sprite tag: {sprite_tag or 'none'}; memory and embeddings "
           "continue in the background")
     return reply, sprite, info
 
@@ -826,6 +844,10 @@ async def upload_image(file: UploadFile = File(...)):
             f"Image too large ({len(data) / 1024 / 1024:.1f}MB). "
             f"Maximum {MAX_UPLOAD_BYTES // 1024 // 1024}MB.",
         )
+    real_ext = sprites.image_ext(data)      # by content, not by the file name
+    if not real_ext:
+        raise HTTPException(400, "That file isn't a PNG, JPEG, GIF or WebP image")
+    ext = ".jpg" if real_ext == ".jpeg" else real_ext
     filename = f"{uuid.uuid4().hex}{ext}"
     with open(os.path.join(_uploads_dir, filename), "wb") as f:
         f.write(data)
@@ -864,31 +886,41 @@ def remove_pin(pin_id: int):
 
 @app.get("/summaries")
 def list_summaries():
-    """The summaries exactly as they are sent to the model."""
+    """The memory exactly as it is sent to the model: the story so far
+    (shown first) and the summaries of each folded stretch."""
     overview = db.get_summaries_overview()
+    window = consolidator.overview()
     level = db.get_settings().get("summary_level", "medium")
+    items = overview["summaries"]
+    if window["her_state"]:
+        items = [{"id": -1, "range_start": 0, "range_end": db.get_window_start(),
+                  "ts": time.time(), "content": "🌡️ " + window["her_state"]}] + items
+    if window["story_so_far"]:
+        items = [{"id": 0, "range_start": items[-1]["range_start"] if items else 1,
+                  "range_end": db.get_window_start(), "ts": time.time(),
+                  "content": "📖 " + window["story_so_far"]}] + items
     return {
-        "summaries": overview["summaries"],
+        "summaries": items,
         "level": level,
-        "unsummarized_count": overview["total_messages"] - overview["last_summarized_id"],
-        "threshold": SUMMARY_LEVEL_TO_INTERVAL.get(level),
+        # Messages in the window, and the size at which the oldest are folded.
+        "unsummarized_count": window["window"],
+        "threshold": window["limit"],
     }
 
 
 @app.post("/recalibrate")
 def recalibrate():
-    """Recalibrate: condenses what's pending into a summary and stops
-    sending the earlier conversation word for word. Useful to start a clean
-    scene or after editing the prompt, since the model imitates the style of
-    the messages it sees. Nothing is deleted."""
-    summary = memory.force_summarize()   # nothing is lost: it's condensed before cutting
-    result = db.recalibrate_buffer()
-    return {"ok": True, "summarized": summary is not None, **result}
+    """Recalibrate: folds the whole conversation window into memory and
+    starts a fresh one. Useful to start a clean scene or after editing the
+    prompt, since the model imitates the style of the messages it sees.
+    Nothing is deleted."""
+    return {"ok": True, **consolidator.recalibrate()}
 
 
 @app.post("/resummarize")
 def resummarize():
-    summary = memory.force_summarize()
+    """Folds everything but the last few messages into memory now."""
+    summary = consolidator.consolidate(force=True, wait=True)
     if summary is None:
         return {"ok": False, "message": "No new messages to summarize"}
     return {"ok": True, "summary": summary}
@@ -952,11 +984,11 @@ def complete_onboarding(payload: OnboardingIn):
 @app.get("/settings")
 def read_settings(request: Request):
     s = db.get_settings()
-    if not _is_local(request):
-        # Remote device: never send API keys over the network.
-        for k in list(s):
-            if k.endswith("_api_key") and s[k]:
-                s[k] = _MASK
+    # API keys never go back to the browser, not even on this computer: a
+    # saved key shows as masked, and sending the mask back keeps it unchanged.
+    for k in list(s):
+        if k.endswith("_api_key") and s[k]:
+            s[k] = _MASK
     return s
 
 

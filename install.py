@@ -158,20 +158,25 @@ def write_lock(python_path: str):
 # ────────────────────────────────────────────────────────────────
 
 def ensure_static_index():
-    """The backend serves the UI from static/index.html; if it arrived at
-    the project root, move it there."""
+    """The backend serves the UI from static/ (index.html and sprites.html).
+    A copy at the project root is a newer one dropped over an install, so it
+    replaces the one in static/ (before, an existing static/index.html won
+    and an update copied flat never took effect; sprites.html wasn't
+    handled at all)."""
     os.makedirs(STATIC_DIR, exist_ok=True)
-    root_index = os.path.join(APP_DIR, "index.html")
-    static_index = os.path.join(STATIC_DIR, "index.html")
-
-    if os.path.exists(static_index):
+    missing = False
+    for page in ("index.html", "sprites.html"):
+        root_copy = os.path.join(APP_DIR, page)
+        static_copy = os.path.join(STATIC_DIR, page)
+        if os.path.exists(root_copy):
+            print(t("c_static_move"))
+            os.replace(root_copy, static_copy)
+        elif not os.path.exists(static_copy):
+            missing = True
+    if missing:
+        print("\n" + t("c_static_missing"))
+    else:
         print(t("c_static_ok"))
-        return
-    if os.path.exists(root_index):
-        print(t("c_static_move"))
-        os.replace(root_index, static_index)
-        return
-    print("\n" + t("c_static_missing"))
 
 
 # ────────────────────────────────────────────────────────────────

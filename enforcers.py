@@ -232,12 +232,51 @@ def _detect_dialect_leak(text: str, language: str) -> bool:
     return language in _TUTEO_DIALECTS and bool(VOSEO_LEAK_RE.search(text))
 
 
+# A whole paragraph of narration in another language carries none of the
+# marker phrases above (measured 2026-12-15: a reply came out with all its
+# narration in English and its dialogue in Spanish, and went through). So each
+# narration paragraph is also checked by its function words, which every
+# sentence has.
+_FUNCTION_WORDS = {
+    "en": set("the and was were she her he his him to of that it with for on at "
+              "but not had would could is are this from they them their what when "
+              "then into just only".split()),
+    "es": set("el la los las de que y en un una se lo su sus con por para no es "
+              "más pero le les como ya del al está muy sin cuando porque".split()),
+    "it": set("il gli che di un una si non per con del della è ma come più anche "
+              "sono ha nel alla lei lui".split()),
+}
+# Spoken lines, the inner voice and the sprite tag are left out: only the
+# narration around them is checked.
+_NOT_NARRATION_RE = re.compile(
+    r'(?m)^[ \t]*[—–].*$|"[^"\n]*"|“[^”\n]*”|«[^»]*»|『[^』]*』|「[^」]*」|\[\[[^\]]*\]\]')
+
+
+def _narration_in_other_language(text: str, family: str) -> bool:
+    own_words = _FUNCTION_WORDS.get(family)
+    if not own_words:
+        return False                      # ja/ko/zh: no word lists here
+    narration = _NOT_NARRATION_RE.sub(" ", text)
+    for para in narration.split("\n\n"):
+        words = re.findall(r"[a-záéíóúñüàèìòù']+", para.lower())
+        if len(words) < 12:
+            continue
+        own = sum(w in own_words for w in words)
+        for other, other_words in _FUNCTION_WORDS.items():
+            if other != family:
+                n = sum(w in other_words for w in words)
+                if n >= 5 and n > 2 * own:
+                    return True
+    return False
+
+
 def _detect_language_leak(text: str, language: str) -> bool:
     family = _lang_family(language)
     if family is None:
         return False
-    return any(pattern.search(text) for other, pattern in LANGUAGE_LEAK_MARKERS.items()
-               if other != family)
+    return (any(pattern.search(text) for other, pattern in LANGUAGE_LEAK_MARKERS.items()
+                if other != family)
+            or _narration_in_other_language(text, family))
 
 
 def _rewrite_in_language(text: str, language: str, leak_type: str = "language") -> str | None:
@@ -349,9 +388,9 @@ _POLISH_SYSTEM = """You are the line editor for a roleplay app. The character is
 Fix, in this order of importance:
 1. SPOKEN lines (inside quotation marks, or after a dash in Spanish or Italian) that a native speaker wouldn't say exactly that way. This matters most. Look for:
    - lines that sound translated: clipped constructions that skip words a person would say, bent idioms, a word used slightly wrong, odd tense or word order;
-   - anime-subtitle noises and words at the start of a line ("Oi", "Nn", "Hmph", "Tch") — drop them or use what an English speaker would say;
+   - anime-subtitle words at the start of a line ("Oi", "Hmph", "Tch") — drop them or use what a native speaker would say (sounds of pleasure, pain or shock — "ah—", "mmh", "nngh", "ohhh" — and exclamation marks in a strong moment are her: leave them);
    - lines that don't follow from what was just said, or contradict the line before;
-   - stiff or written-sounding phrasing, greeting-card lines, and polished comebacks — especially a joke used to swat away something tender.
+   - stiff or written-sounding phrasing, greeting-card lines, and polished comebacks (a clumsy, flirty or bratty tease is her, not a mistake — leave it).
    Rewrite each as the natural, complete sentence she'd really say, in fluent everyday {lang}, with contractions and the little words people use. Don't shorten lines to fix them; natural speech is often a full sentence.
 2. {talk_rule}
 3. NARRATION that reads machine-written. These are the most common, in order:
@@ -505,7 +544,7 @@ def _validate_edit(text: str, old: str, new: str) -> bool:
 
 def humanize_reply(text: str, language: str = "en", *, user_name: str = "",
                    job_terms: str = "", job_in_message: bool = False,
-                   live: bool = False) -> str:
+                   live: bool = False, crutches: list[str] | None = None) -> str:
     """The reply with the editor's validated edits applied (unchanged if
     the call fails, finds nothing, or proposes invalid edits)."""
     if not text.strip():
@@ -514,7 +553,13 @@ def humanize_reply(text: str, language: str = "en", *, user_name: str = "",
         raw = call_llm(
             [{"role": "system", "content": _polish_prompt(
                 language, user_name, job_terms, job_in_message, live)},
-             {"role": "user", "content": text}],
+             {"role": "user", "content": (
+                 # The crutch list rides in this message, not in the system
+                 # prompt, so the system prompt stays byte-identical (cached).
+                 ("Wording that has become a crutch in her recent replies — "
+                  "if any of it appears below, rewrite that piece another way: "
+                  + "; ".join(f'"{c}"' for c in crutches) + "\n\nREPLY:\n")
+                 if crutches else "") + text}],
             max_tokens=900, temperature=0.3,
             conv_id="ame-app-local-speech-polish",
             model=None,          # the main model: it judges natural speech best

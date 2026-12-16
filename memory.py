@@ -1,23 +1,23 @@
 """
-Conversation memory:
+Conversation memory, the parts that don't call the main model:
 
-1. Recent buffer: database.get_recent_messages (word for word).
-2. Rolling summaries: maybe_summarize / force_summarize.
-3. Semantic retrieval: semantic_search, with local embeddings
-   (sentence-transformers, no external service).
+1. Embeddings and semantic search (local sentence-transformers, no external
+   service), with long messages also indexed by chunks.
+2. summarize_rows: the plain summarizer, kept for migrate_summaries.py.
 
-Per-person living memory is in living_memory.py; the canon in canon.py.
+The conversation window and the folding of old messages into memory
+(summary + story so far + living memory, in one call) live in
+consolidator.py. Per-person living memory is in living_memory.py; the canon
+in canon.py.
 """
 
 import os
 import re
 
-import threading
-
 import numpy as np
 
 import database as db
-from app_config import RECENT_BUFFER, RETRIEVE_K, SUMMARY_LEVEL_TO_INTERVAL, LANGUAGE_LABELS
+from app_config import RETRIEVE_K, WINDOW_KEEP, LANGUAGE_LABELS
 from llm import call_llm
 
 # ────────────────────────────────────────────────────────────────
@@ -25,7 +25,7 @@ from llm import call_llm
 # ────────────────────────────────────────────────────────────────
 # A multilingual model, since most messages are not in English. Vectors from
 # different models are not comparable even at the same size: after changing
-# it, run tools/reembed_all.py once with the app stopped.
+# it, run re_embed_all.py once with the app stopped.
 _EMBEDDING_MODEL_NAME = "paraphrase-multilingual-MiniLM-L12-v2"
 
 # Keep Hugging Face's notices and progress bars out of the console; errors
@@ -130,9 +130,10 @@ def remember_continuation(msg_id: int, previous_content: str, extra: str,
 
 
 def semantic_search(query: str, k: int = RETRIEVE_K,
-                    exclude_recent: int = RECENT_BUFFER) -> list[dict]:
+                    exclude_recent: int = WINDOW_KEEP) -> list[dict]:
     """The k most semantically similar messages, excluding the ones already
-    travelling literally in the recent buffer (to avoid duplicates).
+    travelling word for word in the conversation window (to avoid
+    duplicates).
 
     Long messages are also searched by chunks (see index_chunks): a
     message scores the best of its full vector and its chunks, and for a
@@ -320,18 +321,6 @@ def summarize_rows(rows, language: str = "en") -> tuple[str | None, str]:
     return minimum, "minimal"
 
 
-def _run_summarize(rows, language: str = "en") -> str | None:
-    """Summarizes a batch in the configured language and stores it. Returns
-    None on a network/API error, so the batch is retried later."""
-    summary, state = summarize_rows(rows, language)
-    if summary is None:
-        return None
-    db.save_summary(rows[0]["id"], rows[-1]["id"], summary)
-    print(f"[summarize] summary saved for messages {rows[0]['id']}–{rows[-1]['id']} "
-          f"({len(summary)} chars)")
-    return summary
-
-
 # Refusal phrases in the languages the summarizer answers in. The text must
 # also be short: a real summary that happens to contain "I can't" is far
 # longer than a refusal.
@@ -357,47 +346,3 @@ def _looks_like_refusal(summary: str) -> bool:
         return False
     lowered = text.lower()
     return any(marker in lowered for marker in _REFUSAL_MARKERS)
-
-
-# One summary at a time: two quick turns would otherwise summarize the same
-# rows twice.
-_summary_lock = threading.Lock()
-
-
-def maybe_summarize() -> str | None:
-    """Called after every turn. Summarizes only if the chosen level isn't
-    'off' and there are already enough unsummarized messages. If another
-    summary is already running, it returns — the next turn catches up."""
-    if not _summary_lock.acquire(blocking=False):
-        return None
-    try:
-        return _maybe_summarize()
-    finally:
-        _summary_lock.release()
-
-
-def _maybe_summarize() -> str | None:
-    settings = db.get_settings()
-    level = settings.get("summary_level", "medium")
-    interval = SUMMARY_LEVEL_TO_INTERVAL.get(level)
-    if interval is None:  # 'off'
-        return None
-    rows = db.get_unsummarized_rows()
-    if len(rows) < interval:
-        return None
-    return _run_summarize(rows, language=settings.get("language", "en"))
-
-
-def force_summarize() -> str | None:
-    """Manual summary ('Re-Summarize' button), regardless of the threshold.
-    Waits (up to 2 min) for a background summary that's already running."""
-    if not _summary_lock.acquire(timeout=120):
-        return None
-    try:
-        rows = db.get_unsummarized_rows()
-        if not rows:
-            return None
-        language = db.get_settings().get("language", "en")
-        return _run_summarize(rows, language=language)
-    finally:
-        _summary_lock.release()

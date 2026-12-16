@@ -186,15 +186,26 @@ def provider_endpoint(provider: str, custom_base_url: str | None = None) -> str:
 # ────────────────────────────────────────────────────────────────
 # Memory / prompt parameters
 # ────────────────────────────────────────────────────────────────
-RECENT_BUFFER = 12   # last N literal messages in the prompt
 RETRIEVE_K = 2       # semantic memories per turn (new, uncached text each turn)
 
-# The recent buffer is also capped by size, so a giant pasted message isn't
-# re-sent in full every turn. The database keeps the full text.
-RECENT_MSG_CHAR_CAP = 4000       # cap per message (~1k tokens)
-RECENT_BUFFER_CHAR_BUDGET = 28000  # total buffer cap (~7k tokens)
+# ── The conversation window (see consolidator.py) ──────────────────
+# The prompt carries the conversation word for word from a fixed starting
+# message. Turns only ever ADD messages at the end, so everything before
+# the new turn is served from the provider's prompt cache. When the window
+# reaches the limit of the chosen level, its oldest messages are folded into
+# memory (summary + living memory) in ONE background call and the start
+# jumps forward, keeping the last WINDOW_KEEP messages. Messages leave the
+# window exactly when memory has them: nothing falls in between.
+WINDOW_KEEP = 8                  # messages kept word for word after folding
+SUMMARY_LEVEL_TO_INTERVAL = {    # window size (messages) that triggers folding
+    "off": None, "low": 28, "medium": 20, "high": 14}
+WINDOW_CHAR_LIMIT = 40000        # fold earlier if the window gets this long (~10k tokens)
+WINDOW_HARD_CAP = 64000          # safety net if folding keeps failing: oldest
+                                 # messages leave the prompt (never the database)
 
-SUMMARY_LEVEL_TO_INTERVAL = {"off": None, "low": 50, "medium": 30, "high": 15}
+# A giant pasted message isn't re-sent in full every turn. The database keeps
+# the full text.
+RECENT_MSG_CHAR_CAP = 4000       # cap per message (~1k tokens)
 
 # ────────────────────────────────────────────────────────────────
 # character.md
@@ -246,16 +257,18 @@ INNER_VOICE_DEFAULT_MARK = ("«", "»")
 # frontend renders both.
 DIALOGUE_FORMAT_BY_LANG = {
     "en": ("narration in plain paragraphs; spoken lines in double quotation "
-           "marks, punctuated the normal English way; one line of her "
+           "marks, punctuated the normal English way, with her sounds and exclamations inside them when feeling spikes; one line of her "
            "murmured inner voice in « », mid-reply — what she really feels and won't "
            "say; no asterisks."),
     "es": ("narración en párrafos sin marcas; lo que dice en voz alta va con "
            "raya (—) al inicio, y los incisos del narrador se cierran y abren "
-           "con raya; una línea de su voz interior murmurada entre « », a mitad de la respuesta "
+           "con raya; cuando la emoción sube, sus gemidos y sonidos van dentro de lo que dice, escritos como suenan en español "
+           "(ah, mmm, ay, nngh, ahhh), y grita o suplica con ¡…!; una línea de su voz interior murmurada entre « », a mitad de la respuesta "
            "— lo que de verdad siente y no dice; sin asteriscos."),
     "it": ("narrazione in paragrafi semplici; il dialogo parlato si apre con "
            "il trattino lungo (—), con gli incisi del narratore chiusi e "
-           "riaperti dal trattino; una riga di voce interiore sussurrata "
+           "riaperti dal trattino; quando l'emozione sale, gemiti e suoni dentro le battute "
+           "(ah, mmh, nngh, ahhh) ed esclamazioni con il punto esclamativo; una riga di voce interiore sussurrata "
            "tra « », a metà risposta — ciò che sente davvero e non dice; niente asterischi."),
     "ja": "地の文は記号なし。声に出す台詞は「」、心の中のつぶやきは『』。アスタリスクは使わない。",
     "ko": "서술은 기호 없이, 소리 내어 하는 대사는 「」, 혼잣말 같은 속마음은 『』. 별표는 쓰지 않는다.",

@@ -9,10 +9,17 @@ deep in a long text, and the model fills the gaps with whatever it vaguely
 remembers of the anime.
 
 How it works:
-  · "## ALWAYS"  → every turn, inside the cached prompt prefix (cheap).
-  · "## <Name>"  → the full entry ONLY when the name or one of its "keys:"
-                   appears in the current message or the last few messages.
-                   For proper names this is exact, unlike similarity search.
+  · While canon.md is small (up to FULL_CANON_MAX characters, ~6k tokens),
+    ALL of it goes into the cached system prompt. Cached input costs a
+    tenth to a fiftieth of fresh input depending on the provider, so the
+    whole canon always present is cheaper than injecting entries as fresh
+    text on the turns that name someone, and the model never has to fill a
+    gap from vague memories of the anime.
+  · If canon.md grows past that, it switches by itself to the lorebook
+    mode: "## ALWAYS" stays in the cached prefix and each "## <Name>" entry
+    is sent only when the name or one of its "keys:" appears in the current
+    message or the last few messages (exact lookup for proper names, unlike
+    similarity search).
   · Re-read automatically when canon.md changes (no server restart).
 
 Older files written in Spanish ("## SIEMPRE", "claves:") are still accepted.
@@ -26,7 +33,8 @@ import unicodedata
 from app_config import BASE_DIR
 
 CANON_PATH = os.path.join(BASE_DIR, "canon.md")
-ENTRY_BUDGET = 9000      # characters of canon entries per turn (~2.3k tokens)
+FULL_CANON_MAX = 24000   # characters; up to here the whole canon is cached
+ENTRY_BUDGET = 9000      # lorebook mode: characters of entries per turn (~2.3k tokens)
 CONTEXT_MESSAGES = 4     # how many recent messages can also activate an entry
 
 _ALWAYS_HEADINGS = ("always", "siempre")
@@ -88,19 +96,35 @@ def _load() -> dict:
         return dict(_cache)
 
 
+def is_full() -> bool:
+    """True when the whole canon fits in the cached prefix."""
+    data = _load()
+    size = len(data["always"]) + sum(len(e["body"]) for e in data["entries"])
+    return size <= FULL_CANON_MAX
+
+
 def always_block() -> str:
-    """Fixed text for the cached prefix ('' when there is no canon.md)."""
-    text = _load()["always"]
-    if not text:
+    """Fixed text for the cached prefix ('' when there is no canon.md): the
+    whole canon while it is small, otherwise only the ALWAYS section."""
+    data = _load()
+    if not data["always"] and not data["entries"]:
         return ""
-    return "\n\n═══ HER PEOPLE — CANON FROM BEFORE THE APP ═══\n" + text + "\n"
+    out = "\n\n═══ HER PEOPLE — CANON FROM BEFORE THE APP ═══\n"
+    if data["always"]:
+        out += data["always"] + "\n"
+    if is_full():
+        out += ("\nWhat she remembers about each of them (canon: use it as written, "
+                "do not invent details that are not here):\n")
+        out += "".join(f"\n【{e['name']}】\n{e['body']}\n" for e in data["entries"])
+    return out
 
 
 def active_entries(current_message: str, recent: list[str]) -> list[dict]:
-    """Entries whose name/key appears in the current message (first) or in
-    the last few messages. Respects ENTRY_BUDGET."""
+    """Lorebook mode only: entries whose name/key appears in the current
+    message (first) or in the last few messages. Respects ENTRY_BUDGET.
+    Empty while the whole canon is in the cached prefix."""
     entries = _load()["entries"]
-    if not entries:
+    if not entries or is_full():
         return []
     now = _norm(current_message or "")
     context = _norm("\n".join(recent[-CONTEXT_MESSAGES:]))
