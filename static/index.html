@@ -8,6 +8,11 @@
 <!-- Drawn by the installer; without it the browser uses its default. -->
 <link rel="icon" type="image/png" href="/images/favicon.png">
 <link rel="icon" href="/images/favicon.ico">
+<script>
+  // Theme before first paint, so the light theme doesn't flash dark.
+  // Default (nothing saved) is the original dark theme.
+  try { if(localStorage.getItem('ameTheme') === 'light') document.documentElement.dataset.theme = 'light'; } catch(_){}
+</script>
 <style>
   :root{
     --bg:#131215; --bubble:#1c1a1d; --bubble-user:#2a2320;
@@ -299,6 +304,95 @@
 .typing-dots i{display:inline-block;animation:ameDot 1.2s infinite both;font-style:normal}
 .typing-dots i:nth-child(2){animation-delay:.2s}.typing-dots i:nth-child(3){animation-delay:.4s}
 @keyframes ameDot{0%,80%,100%{opacity:.2}40%{opacity:1}}
+
+/* ── Theme switch (header) ─────────────────────────────────────────── */
+#themeSwitch{
+  position:relative; width:58px; height:30px; flex-shrink:0; padding:0;
+  border-radius:15px; border:1px solid #000; background:#1a1a1a; cursor:pointer;
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.5); transition:background .25s, border-color .25s;
+}
+#themeSwitch .knob{
+  position:absolute; top:2px; left:2px; width:24px; height:24px; border-radius:50%;
+  background:#f4f4f4; box-shadow:0 1px 3px rgba(0,0,0,.45); transition:left .25s, background .25s;
+}
+#themeSwitch svg{ position:absolute; top:6px; width:16px; height:16px; transition:opacity .2s; }
+#themeSwitch .moon{ right:7px; color:#fff; }
+#themeSwitch .sun{ left:7px; color:#222; opacity:0; }
+html[data-theme="light"] #themeSwitch{ background:#f2f2f2; border-color:#d6d6d6; box-shadow:inset 0 1px 3px rgba(0,0,0,.15); }
+html[data-theme="light"] #themeSwitch .knob{ left:30px; background:#2b2b2b; }
+html[data-theme="light"] #themeSwitch .moon{ opacity:0; }
+html[data-theme="light"] #themeSwitch .sun{ opacity:1; }
+
+/* ── Light theme: the JINE palette (pink sky, blue bubbles for Ame,
+   green for you, indigo text). Dark stays the default. ─────────────── */
+html[data-theme="light"]{
+  --bg:#ee98ee; --bubble:#cce4fc; --bubble-user:#4cec62;
+  --accent:#d94cb4; --accent-soft:#edb5df; --text:#441eb0; --dim:#7b5f80;
+  --line:#d77fd7; --innervoice:#d94cb4;
+}
+html[data-theme="light"] body{
+  background:#ee98ee url("data:image/png;base64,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") repeat;
+  image-rendering:pixelated;
+}
+html[data-theme="light"] header,
+html[data-theme="light"] #pinbar,
+html[data-theme="light"] #inputbar{ background:rgba(250,228,250,.55); }
+html[data-theme="light"] header h1{ color:#441eb0; }
+html[data-theme="light"] .chip{ background:#cce4fc; color:#441eb0; box-shadow:inset -2px -2px 0 #bdcef4; }
+html[data-theme="light"] .chip:hover, html[data-theme="light"] .chip.on{ color:#d94cb4; }
+html[data-theme="light"] .bubble{ border-radius:8px; }
+html[data-theme="light"] .assistant{ color:#441eb0; box-shadow:inset -3px -3px 0 #bdcef4; }
+html[data-theme="light"] .user{ color:#30248c; box-shadow:inset -3px -3px 0 #44b06f; }
+html[data-theme="light"] .assistant em{ color:#6a55b8; }
+html[data-theme="light"] .user em{ color:#30248c; }
+html[data-theme="light"] .msg-narration{ color:#6a55b8; }
+html[data-theme="light"] .msg-dialogue{ color:#441eb0; }
+html[data-theme="light"] .msg-innervoice{ color:#d94cb4; }
+html[data-theme="light"] .typing-dots{ color:#6a55b8; }
+html[data-theme="light"] .disclaimer{ color:#7b5f80; }
+html[data-theme="light"] #inputbar input{ background:#fff; color:#441eb0; box-shadow:inset 0 0 0 2px #cce4fc; }
+html[data-theme="light"] #inputbar input::placeholder{ color:#a3a9e5; }
+html[data-theme="light"] #inputbar button, html[data-theme="light"] #pinModal button,
+html[data-theme="light"] #settingsModal button:not(.pin-actions button),
+html[data-theme="light"] .save-btn, html[data-theme="light"] .lang-option.active,
+html[data-theme="light"] .ob-provider-tab.active, html[data-theme="light"] .pin-item .pin-save{ color:#fff; }
+html[data-theme="light"] #imageButton{ background:#cce4fc !important; color:#441eb0 !important; }
+html[data-theme="light"] .reply-actions button{ background:#cce4fc; border-color:#bdcef4; color:#441eb0; }
+html[data-theme="light"] .reply-actions .ver{ color:#441eb0; }
+html[data-theme="light"] .toast{ background:#cce4fc; color:#441eb0; border-color:#bdcef4; }
+/* Modals: same blue as Ame's bubbles; inputs in white. */
+html[data-theme="light"] #pinModal .box, html[data-theme="light"] #profileModal .box,
+html[data-theme="light"] #settingsModal .box, html[data-theme="light"] #memoryModal .box,
+html[data-theme="light"] #languageModal .box, html[data-theme="light"] #onboardingModal .box{
+  background:#e3f0fd; color:#441eb0; box-shadow:inset -3px -3px 0 #bdcef4;
+}
+html[data-theme="light"] .modal textarea, html[data-theme="light"] .box textarea,
+html[data-theme="light"] .box input[type=text], html[data-theme="light"] .box input[type=date],
+html[data-theme="light"] .box input[type=password], html[data-theme="light"] .box select{
+  background:#fff !important; color:#441eb0 !important; border-color:#bdcef4 !important;
+}
+html[data-theme="light"] #profileModal input[type=date]::-webkit-calendar-picker-indicator{ filter:none; }
+html[data-theme="light"] .pin-item, html[data-theme="light"] .summary-item,
+html[data-theme="light"] .lang-option, html[data-theme="light"] .ob-provider-tab{ background:#cce4fc; color:#441eb0; }
+html[data-theme="light"] .summary-item .summary-text{ color:#441eb0; }
+html[data-theme="light"] .pin-item textarea{ background:#fff; color:#441eb0; }
+/* Inline dark styles left in the markup and scripts. */
+html[data-theme="light"] [style*="#2a2724"]{ background:#cce4fc !important; color:#441eb0 !important; border-color:#bdcef4 !important; }
+html[data-theme="light"] [style*="#1c1a1d"]{ background:#cce4fc !important; color:#441eb0 !important; }
+html[data-theme="light"] [style*="color:#999"], html[data-theme="light"] [style*="color:#ccc"],
+html[data-theme="light"] [style*="color:#777"]{ color:#7b5f80 !important; }
+html[data-theme="light"] [style*="color:#c9a55a"]{ color:#a8650b !important; }
+html[data-theme="light"] [style*="color:#c9857a"]{ color:#c0304a !important; }
+/* JINE scrollbar: light blue. The console keeps its dark look. */
+html[data-theme="light"] #chat{ scrollbar-color:#ccecff transparent; }
+html[data-theme="light"] #chat::-webkit-scrollbar-thumb,
+html[data-theme="light"] .modal::-webkit-scrollbar-thumb,
+html[data-theme="light"] #pinsList::-webkit-scrollbar-thumb,
+html[data-theme="light"] #summariesList::-webkit-scrollbar-thumb{ background:#ccecff; background-clip:content-box; }
+html[data-theme="light"] #chat::-webkit-scrollbar-thumb:hover{ background:#a9d9fb; background-clip:content-box; }
+html[data-theme="light"] #consolePanel{ background:#0d0c0e; }
+html[data-theme="light"] #consoleBar{ color:#9c948a; }
+html[data-theme="light"] #consoleBar button, html[data-theme="light"] #consoleBar select{ background:#1c1a1d; color:#9c948a; border-color:#2a2724; }
 </style>
 </head>
 <body>
@@ -306,6 +400,11 @@
 <header>
   <img id="headerAvatar" src="/images/ame001.png" alt="Ame" onclick="openProfileModal()" onerror="this.onerror=null;this.src='https://api.dicebear.com/7.x/thumbs/svg?seed=ame';">
   <h1>Ame</h1>
+  <button id="themeSwitch" type="button" role="switch" aria-checked="false" aria-label="Light theme" title="Dark / light theme" onclick="toggleTheme()">
+    <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"/></svg>
+    <svg class="moon" viewBox="0 0 24 24" fill="currentColor"><path d="M14.5 3.2A9 9 0 1 0 20.8 15 7.2 7.2 0 0 1 14.5 3.2z"/><path d="M19 3l.6 1.6L21.2 5.2l-1.6.6L19 7.4l-.6-1.6L16.8 5.2l1.6-.6z"/><path d="M21.6 8.6l.35.9.9.35-.9.35-.35.9-.35-.9-.9-.35.9-.35z"/></svg>
+    <span class="knob"></span>
+  </button>
 </header>
 
 <div id="pinbar">
@@ -2295,7 +2394,7 @@ async function openSettingsModal(){
   document.getElementById('summaryLevel').value = s.summary_level || 'low';
   document.getElementById('reduceRepetition').checked = !!s.reduce_repetition;
   document.getElementById('dontRefuse').checked = !!s.dont_refuse;
-  document.getElementById('polishSpeech').checked = s.polish_speech === undefined ? true : !!s.polish_speech;
+  document.getElementById('polishSpeech').checked = s.polish_speech === undefined ? false : !!s.polish_speech;
   document.getElementById('customInstruction').value = s.custom_instruction || '';
   document.getElementById('spriteScaleSelect').value = String(s.sprite_scale || 300);
   document.getElementById('stReasoningEffort').value = s.reasoning_effort || 'none';
@@ -2541,6 +2640,21 @@ function copyConsole(){
   try { navigator.clipboard.writeText(text); } catch(_){}
 }
 try { if(localStorage.getItem('ameConsoleOpen') === '1') window.addEventListener('load', toggleConsole); } catch(_){}
+
+// Dark (default) / light theme. The choice lives in this browser only.
+function toggleTheme(){
+  const light = document.documentElement.dataset.theme !== 'light';
+  if(light) document.documentElement.dataset.theme = 'light';
+  else delete document.documentElement.dataset.theme;
+  try { localStorage.setItem('ameTheme', light ? 'light' : 'dark'); } catch(_){}
+  syncThemeSwitch();
+}
+function syncThemeSwitch(){
+  const sw = document.getElementById('themeSwitch');
+  if(sw) sw.setAttribute('aria-checked', document.documentElement.dataset.theme === 'light' ? 'true' : 'false');
+}
+syncThemeSwitch();
+
 </script>
 </body>
 </html>
