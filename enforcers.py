@@ -25,6 +25,7 @@ import traceback
 import difflib
 
 import database as db
+from app_config import aux_model
 from llm import call_llm
 from app_config import (
     LANGUAGE_INSTRUCTIONS,
@@ -50,18 +51,9 @@ def _log_swallowed(where: str, exc: Exception, consequence: str) -> None:
         print(f"[{where}] failed ({type(exc).__name__}: {exc}) — {consequence}")
 
 
-# Cheap model per engine for the small helper calls.
-HELPER_MODEL_BY_PROVIDER = {
-    "grok": "grok-3-mini",
-    "qwen": "qwen-turbo",
-    "deepseek": "deepseek-v4-flash",
-    "gpt": "gpt-5.6-luna",
-}
-
-
-def _helper_model() -> str:
-    provider = db.get_settings().get("llm_provider", "grok")
-    return HELPER_MODEL_BY_PROVIDER.get(provider, "grok-3-mini")
+def _helper_model() -> str | None:
+    """Cheap model of the active engine (app_config.AUX_MODEL_BY_PROVIDER)."""
+    return aux_model(db.get_settings().get("llm_provider", "grok"))
 
 
 # ────────────────────────────────────────────────────────────────

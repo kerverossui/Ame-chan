@@ -43,6 +43,7 @@ import time
 
 import canon
 import database as db
+from app_config import aux_model
 from app_config import BASE_DIR, LANGUAGE_LABELS
 from llm import call_llm
 
@@ -54,8 +55,6 @@ ENTRY_CAP = 3500                  # characters; above this a file is condensed
 INPUT_CAP = 24000                 # characters of messages per consolidation
 TURN_BUDGET = 6000                # characters of living-memory files per turn
 STICKY_BUDGET = 6000              # characters of people's files in the cached block
-AUX_MODEL = {"grok": "grok-3-mini", "qwen": "qwen-turbo",
-             "deepseek": "deepseek-v4-flash", "gpt": "gpt-5.6-luna"}
 
 _OLD_DIR = os.path.join(BASE_DIR, "memoria")
 _OLD_ALWAYS = "nosotros"
@@ -268,7 +267,7 @@ def _user_name() -> str:
 
 def _call(user_prompt: str, language: str) -> str:
     settings = db.get_settings()
-    model = AUX_MODEL.get(settings.get("llm_provider", "grok"))
+    model = aux_model(settings.get("llm_provider", "grok"))
     prompt = (_SYSTEM_PROMPT.replace("{lang}", LANGUAGE_LABELS.get(language, language))
               .replace("{user}", _user_name()))
     return call_llm([
@@ -369,7 +368,7 @@ def _condense_if_needed(language: str):
                     "the list, one fact per line starting with '- '.")},
                 {"role": "user", "content": _facts_text(entry)},
             ], max_tokens=1500, temperature=0.2, conv_id="ame-app-living-memory",
-                model=AUX_MODEL.get(db.get_settings().get("llm_provider", "grok")),
+                model=aux_model(db.get_settings().get("llm_provider", "grok")),
                 reasoning=None)
         except Exception as e:
             print(f"[living-memory] couldn't condense {entry['name']}: {e}")

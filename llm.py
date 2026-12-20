@@ -18,6 +18,20 @@ from app_config import PROVIDER_LABELS, provider_endpoint
 # it. Each kind of call passes its own id so they don't evict each other.
 CONV_ID = "ame-app-local"
 
+# How long to wait for the reply once the request is sent. Generous: a long
+# reply with reasoning on can take a while.
+READ_TIMEOUT = 180
+
+
+def _retry_after(resp, default: float) -> float:
+    """Seconds to wait before retrying a 429: the provider's Retry-After
+    (which may be a decimal), capped so a turn never hangs for long."""
+    try:
+        return min(30.0, max(0.5, float(resp.headers.get("retry-after", default))))
+    except (TypeError, ValueError):
+        return default
+
+
 # Latest cache statistics, for the /cache_stats endpoint.
 LAST_CACHE_STATS: dict = {}
 
@@ -164,6 +178,7 @@ def call_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
     (Grok, GPT).
 
     _is_retry is internal: it stops the empty-reply retry from looping."""
+    model_override = model
     provider, label, model, url, headers, payload = _build_request(
         messages, max_tokens, temperature, conv_id, provider, model, reasoning)
     purpose = _purpose(conv_id)
@@ -184,7 +199,14 @@ def call_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
             # A short connect timeout fails fast when the API can't be reached; the
             # read timeout is long so a long reply isn't cut.
             resp = requests.post(url, headers=headers, json=payload,
-                                 timeout=(10, 180))
+                                 timeout=(10, READ_TIMEOUT))
+        except requests.exceptions.ReadTimeout:
+            # The request got there and the provider may still be generating
+            # (and billing) it: sending it again would pay twice and keep the
+            # turn locked for minutes. One clear error instead.
+            raise HTTPException(504, f"{label} took more than {READ_TIMEOUT} s to answer. "
+                                     "Try again; if it keeps happening, lower the "
+                                     "reasoning effort in Settings.")
         except requests.exceptions.RequestException:
             if attempt < 3:
                 time.sleep(2 ** attempt)
@@ -201,7 +223,7 @@ def call_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
                     "dashboard to continue. (The API returns 429 both for rate "
                     "limits and for exhausted credits; this message says credits.)")
             if attempt < 3:
-                wait_s = int(resp.headers.get("retry-after", 2 ** attempt))
+                wait_s = _retry_after(resp, 2 ** attempt)
                 print(f"[rate limit] 429 ({label}) — retry {attempt+1}/3 in {wait_s}s")
                 time.sleep(wait_s)
                 continue
@@ -217,6 +239,14 @@ def call_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
                 "gateway/proxy (AgentRouter, OpenRouter, etc.), also make sure the "
                 "custom base URL is set — without it, the gateway's key is "
                 "sent to the provider's official API, which will reject it anyway.")
+
+        if (model_override and resp.status_code in (400, 404)
+                and "model" in (resp.text or "").lower()):
+            print(f"[llm] {label} doesn't accept the helper model {model!r} "
+                  f"({resp.status_code}) — using the main model for this call")
+            return call_llm(messages, max_tokens=max_tokens, temperature=temperature,
+                            conv_id=conv_id, provider=provider, model=None,
+                            reasoning=reasoning, _is_retry=_is_retry)
 
         if resp.status_code == 400:
             # Request rejected by the provider (invalid payload, filtered content…):
@@ -329,7 +359,7 @@ def stream_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
     t_start = time.time()
     try:
         resp = requests.post(url, headers=headers, json=payload,
-                             timeout=(10, 180), stream=True)
+                             timeout=(10, READ_TIMEOUT), stream=True)
     except requests.exceptions.RequestException as e:
         yield from fallback(type(e).__name__)
         return
@@ -338,6 +368,7 @@ def stream_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
         yield from fallback(f"HTTP {resp.status_code}")
         return
 
+    resp.encoding = "utf-8"          # SSE is UTF-8 by spec; never let requests guess
     got_text = False
     said_thinking = False
     finish = None

@@ -266,6 +266,9 @@ _images_dir = os.path.join(BASE_DIR, "images")
 _uploads_dir = os.path.join(_images_dir, "uploads")
 os.makedirs(_uploads_dir, exist_ok=True)
 app.mount("/images", StaticFiles(directory=_images_dir), name="images")
+# Bundled fonts (Inter, DotGothic16 — SIL OFL), so the app looks the same
+# offline and loads nothing from third parties.
+app.mount("/fonts", StaticFiles(directory=os.path.join(BASE_DIR, "static", "fonts")), name="fonts")
 
 
 # ────────────────────────────────────────────────────────────────
@@ -332,6 +335,9 @@ class OnboardingIn(BaseModel):
     user_name: str
     user_gender: str    # male | female | other
     user_bio: str = ""
+    user_likes: str = ""
+    user_dislikes: str = ""
+    user_birthday: str = ""       # "MM-DD" or "" (the year is never stored)
     llm_provider: str = "grok"    # grok | qwen | deepseek | gpt
     grok_api_key: str = ""
     grok_model: str = "grok-4.3-latest"
@@ -658,6 +664,12 @@ def _start_regenerate() -> StreamingResponse:
         db.restore_message(user_row)
         db.restore_message(ame_row)
         db.set_mode(saved_mode)
+        # Deleting the rows also dropped their search chunks.
+        for row in (user_row, ame_row):
+            try:
+                memory.index_chunks(row["id"], row["content"])
+            except Exception as e:
+                print(f"[regenerate] couldn't re-index message {row['id']}: {e}")
         print("[regenerate] failed — the previous reply was put back")
 
     db.delete_messages([user_row["id"], ame_row["id"]])
@@ -837,11 +849,11 @@ async def upload_image(file: UploadFile = File(...)):
     ext = os.path.splitext(file.filename or "")[1].lower() or ".png"
     if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
         raise HTTPException(400, "Unsupported image format")
-    data = await file.read()
+    data = await file.read(MAX_UPLOAD_BYTES + 1)     # never more than the limit in memory
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(
             413,
-            f"Image too large ({len(data) / 1024 / 1024:.1f}MB). "
+            "Image too large. "
             f"Maximum {MAX_UPLOAD_BYTES // 1024 // 1024}MB.",
         )
     real_ext = sprites.image_ext(data)      # by content, not by the file name
@@ -849,9 +861,13 @@ async def upload_image(file: UploadFile = File(...)):
         raise HTTPException(400, "That file isn't a PNG, JPEG, GIF or WebP image")
     ext = ".jpg" if real_ext == ".jpeg" else real_ext
     filename = f"{uuid.uuid4().hex}{ext}"
-    with open(os.path.join(_uploads_dir, filename), "wb") as f:
-        f.write(data)
+    await run_in_threadpool(_write_file, os.path.join(_uploads_dir, filename), data)
     return {"path": f"/images/uploads/{filename}"}
+
+
+def _write_file(path: str, data: bytes):
+    with open(path, "wb") as f:
+        f.write(data)
 
 
 # ────────────────────────────────────────────────────────────────
@@ -976,6 +992,11 @@ def complete_onboarding(payload: OnboardingIn):
         user_name=payload.user_name.strip(),
         user_gender=payload.user_gender,
         user_bio=payload.user_bio.strip(),
+        user_likes=payload.user_likes.strip(),
+        user_dislikes=payload.user_dislikes.strip(),
+        user_birthday=(payload.user_birthday
+                       if re.fullmatch(r"(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", payload.user_birthday)
+                       else ""),
     )
     _swap_opening_language()       # e.g. the wizard was run again
     return {"ok": True}

@@ -97,6 +97,24 @@ DEEPSEEK_API_KEY = _config.get("DEEPSEEK_API_KEY") or os.environ.get("DEEPSEEK_A
 DEEPSEEK_MODEL = _config.get("DEEPSEEK_MODEL") or os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-pro")
 GPT_API_KEY = _config.get("GPT_API_KEY") or os.environ.get("GPT_API_KEY", "")
 GPT_MODEL = _config.get("GPT_MODEL") or os.environ.get("GPT_MODEL", "gpt-5.6-sol")
+# Cheaper model of the same engine for the small helper calls (memory fold,
+# inner-voice line, language fix, sprite fallback). None = the user's main
+# model: xAI's API serves a single model since May 2026 (the old mini slugs
+# redirect to it), so Grok has no cheaper option. If the provider or a
+# gateway doesn't know a model listed here, llm.call_llm falls back to the
+# main model for that call.
+AUX_MODEL_BY_PROVIDER = {
+    "grok": None,
+    "qwen": "qwen-turbo",
+    "deepseek": "deepseek-v4-flash",
+    "gpt": "gpt-5.6-luna",
+}
+
+
+def aux_model(provider: str | None) -> str | None:
+    return AUX_MODEL_BY_PROVIDER.get(provider or "grok")
+
+
 REASONING_EFFORT = _config.get("REASONING_EFFORT") or os.environ.get("REASONING_EFFORT", "none")
 OPENING_SCENARIO = _config.get("OPENING_SCENARIO", "")
 # The same scene per language (config.md "## Opening scene (xx)").

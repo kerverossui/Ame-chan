@@ -17,6 +17,7 @@ import threading
 import time
 
 import database as db
+from app_config import aux_model
 from app_config import BASE_DIR
 from llm import call_llm
 
@@ -106,13 +107,8 @@ STRONG_EMOTION_TAGS = {
 
 # ── Fallback classifier ──
 SPRITE_FALLBACK_ENABLED = True
-# Cheap model for the fallback classifier, from the active engine.
-SPRITE_FALLBACK_MODEL_BY_PROVIDER = {
-    "grok": "grok-3-mini",
-    "qwen": "qwen-turbo",
-    "deepseek": "deepseek-v4-flash",
-    "gpt": "gpt-5.6-luna",
-}
+# The fallback classifier uses the cheap model of the active engine
+# (app_config.AUX_MODEL_BY_PROVIDER).
 SPRITE_FALLBACK_CONV_ID = "ame-app-local-sprite-classifier"
 
 # ────────────────────────────────────────────────────────────────
@@ -418,7 +414,7 @@ def classify_sprite_fallback(reply_text: str, current_mode: str = "ame",
                 "her going live / streaming as KAngel."
             )
         current_provider = db.get_settings().get("llm_provider", "grok")
-        fallback_model = SPRITE_FALLBACK_MODEL_BY_PROVIDER.get(current_provider, "grok-3-mini")
+        fallback_model = aux_model(current_provider)
         raw = call_llm(
             [
                 {"role": "system", "content": (

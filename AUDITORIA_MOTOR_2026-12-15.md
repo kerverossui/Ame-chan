@@ -303,3 +303,32 @@ Los dados de agosto existían porque entonces las texturas no salían. Con el `c
 - `audit_reference_vs_db.py`: el patrón `vocal_sound` ahora detecta ohhh, aghh, nngh, ay.
 
 §6 sin tocar. Pruebas: 12/12 OK. Para medir: `python audit_reference_vs_db.py --from-id <primer id con esta versión>` y comparar `exclamation` y `vocal_sound` contra el chat viejo (21 % y 42 % en escenas íntimas).
+
+## Parte 7 — Coqueteo de una sola nota ("dime qué te gusta de mí")
+
+**Causa.** En el pool de beats había uno con una acción literal: "half joking, she asks him to name one thing he likes about her right now". Era la única forma concreta de coquetear en todo el motor, y además podía salir desde la etapa 1. Cuando sale una vez y él responde bien, el modelo la copia de su propio historial, porque los LLM repiten lo que ya les funcionó en la conversación. Así se volvió su forma de coquetear.
+
+**Arreglo:**
+- Quité ese beat del pool general.
+- Nuevo `FLIRT_MOVES` (etapa 3+): 12 tipos de movimiento, no frases. Reto o apuesta, robarle algo para que venga a buscarlo, mandonearlo, acusarlo de mirarla y que la pillen a ella, doble sentido y hacerse la tonta, celos de broma, un segundo de voz de KAngel para ponerlo nervioso, exigir premio por algo mínimo, hacerse la indiferente mientras se acerca, cumplido torcido, ganar el duelo de miradas (y perderlo), y pedir un cumplido (uno entre doce). El código elige el movimiento al azar, no el modelo. Sale en ~5,5 % de los turnos en etapa 3+; pedir cumplido queda en ~0,5 %. En etapas 1–2: 0 %.
+- `character.md` §5, etapa 3: "her flirting has range" (lista de movimientos) y "She'd rather make him show what he likes about her than ask him to say it".
+
+Pruebas: 12/12 OK; simulación de 10 000 turnos: los 12 movimientos aparecen, ninguno en etapas 1–2.
+
+## Parte 8 — Auditoría de código (19-12-2026)
+
+Revisé todo: análisis estático (ruff, vulture, compileall), lectura de los módulos críticos (main, llm, memory, consolidator, database, prompting, enforcers), una prueba en vivo con servidor real y un proveedor falso (streaming, dos mensajes a la vez, regenerar, continuar, fold, subida inválida) y carga de las dos páginas en un navegador sin errores de JavaScript.
+
+**Errores reales corregidos:**
+1. **Acentos rotos en streaming** (llm.py). Si el proveedor o un gateway manda `text/event-stream` sin `charset`, `requests` asume ISO-8859-1 y "¡Ay" llega como "Â¡Ay". Comprobado con el proveedor falso. Ahora el stream siempre se decodifica como UTF-8, que es lo que dice el estándar SSE.
+2. **Doble cobro y turno colgado por un timeout de lectura** (llm.py). Un `ReadTimeout` (más de 180 s sin respuesta) se reintentaba hasta 3 veces: el proveedor podía cobrar las 4 y el turno quedaba bloqueado hasta 12 minutos. Ahora no se reintenta y da un error claro (504). Solo se reintentan los errores de conexión.
+3. **`Retry-After` decimal** (llm.py). `int("1.5")` lanzaba ValueError dentro del manejo de un 429. Ahora se lee como número decimal, con tope de 30 s.
+4. **Modelo auxiliar inexistente = memoria congelada** (llm.py + app_config.py). Si el proveedor o un gateway no tenía el modelo barato (deepseek-v4-flash, qwen-turbo, gpt-5.6-luna), cada fold fallaba para siempre. La ventana crecía hasta el tope duro y el costo por turno se disparaba. Ahora un 400/404 de modelo reintenta esa llamada una vez con el modelo principal. Comprobado en vivo.
+5. **grok-3-mini retirado.** xAI sirve un solo modelo desde mayo de 2026 y los nombres viejos redirigen a grok-4.3 a su precio. Con Grok, las llamadas auxiliares usan ahora el modelo principal. La tabla de modelos auxiliares estaba copiada en 4 módulos; ahora está en un solo lugar (`app_config.AUX_MODEL_BY_PROVIDER`).
+6. **Embeddings desde varios hilos** (memory.py). La precarga al arrancar, la búsqueda de un turno y los embeddings en segundo plano del turno anterior podían usar el modelo al mismo tiempo. Eso podía dar "RuntimeError: Already borrowed" (tokenizer de Hugging Face) o cargar el modelo dos veces (~470 MB más de RAM). Ahora hay un lock: una carga y un encode a la vez, con un costo de ~10–30 ms.
+7. **Regenerar fallido perdía la búsqueda semántica** de esos dos mensajes. Al restaurarlos no se re-indexaban sus fragmentos hasta el siguiente arranque. Ahora sí se re-indexan.
+8. **Subida de imagen** leía el archivo entero a memoria antes de revisar el tamaño, y escribía el archivo bloqueando el hilo async. Ahora lee como máximo el límite y escribe en un hilo aparte.
+
+**Revisado y correcto, sin cambios:** el SQL dinámico (solo nombres de columna internos), el escapado HTML del frontend, el lock de turno (en vivo: dos mensajes a la vez → 200 + 409), regenerar con versiones, el corte del stream al cerrar el sprite (deja de pagar tokens), el reparto de la memoria (rows de la ventana excluidos de la búsqueda) y el costo de la búsqueda semántica (5,5 ms con 829 mensajes; no hace falta caché).
+
+**Pruebas:** 16/16. Las 4 nuevas son del cliente: timeout sin reintento, fallback de modelo auxiliar, Retry-After y stream sin charset. La del stream falla con el código viejo.

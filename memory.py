@@ -13,6 +13,7 @@ in canon.py.
 
 import os
 import re
+import threading
 
 import numpy as np
 
@@ -36,6 +37,12 @@ for _k, _v in (("HF_HUB_VERBOSITY", "error"), ("TRANSFORMERS_VERBOSITY", "error"
     os.environ.setdefault(_k, _v)
 
 _embedder = None
+# One model in memory, one encode at a time. The startup preload, a turn's
+# search and the previous turn's background embeddings can overlap, and
+# Hugging Face's fast tokenizers aren't safe to share between threads
+# ("RuntimeError: Already borrowed"). Encodes take ~10-30 ms, so waiting is
+# cheaper than a crashed turn or a second copy of the model.
+_embedder_lock = threading.RLock()
 
 
 def embedder_is_cached() -> bool:
@@ -59,6 +66,14 @@ def embedder_is_cached() -> bool:
 
 def get_embedder():
     global _embedder
+    if _embedder is not None:
+        return _embedder
+    with _embedder_lock:
+        return _load_embedder()
+
+
+def _load_embedder():
+    global _embedder
     if _embedder is None:
         # Already downloaded → no internet requests (faster startup and no
         # English "unauthenticated requests" warning).
@@ -77,8 +92,14 @@ def get_embedder():
     return _embedder
 
 
+def _encode(texts):
+    model = get_embedder()
+    with _embedder_lock:
+        return model.encode(texts, normalize_embeddings=True)
+
+
 def embed(text: str) -> np.ndarray:
-    return get_embedder().encode(text, normalize_embeddings=True)
+    return _encode(text)
 
 
 def remember(role: str, content: str, sprite: str | None = None,
@@ -220,8 +241,7 @@ def index_chunks(msg_id: int, content: str):
     if len(content) <= CHUNK_MIN_MESSAGE:
         return
     cuts = _chunk_spans(content)
-    vecs = get_embedder().encode([content[a:b] for a, b in cuts],
-                                 normalize_embeddings=True)
+    vecs = _encode([content[a:b] for a, b in cuts])
     db.replace_message_chunks(msg_id, [
         (a, b, np.asarray(v, dtype=np.float32).tobytes()) for (a, b), v in zip(cuts, vecs)])
 

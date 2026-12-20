@@ -32,8 +32,9 @@ Image recognition (verified July/August 2026):
 Available text models (check which ones your credits cover in each
 provider's dashboard — exact names may vary):
 
-- Grok: `grok-4.3-latest`, `grok-4.5`, `grok-4`, `grok-4-fast`,
-  `grok-3`, `grok-3-mini`
+- Grok: `grok-4.3-latest`, `grok-4.5` (since May 2026 xAI retired
+  `grok-4`, `grok-4-fast`, `grok-3` and the minis; their names now
+  redirect to grok-4.3, at its price)
 - Qwen: `qwen-max`, `qwen-plus`, `qwen-turbo`, `qwen-vl-max`,
   `qwen-vl-plus`, `qwen3-vl-plus`, `qwen3-vl-flash`
 - DeepSeek: `deepseek-v4-pro`, `deepseek-v4-flash`

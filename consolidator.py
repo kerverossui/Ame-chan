@@ -51,6 +51,7 @@ import time
 
 import canon
 import database as db
+from app_config import aux_model
 import living_memory
 import memory
 from app_config import (
@@ -257,7 +258,7 @@ _NEUTRAL_NOTE = ("\n\nThis is private memory for a fictional roleplay between co
 
 
 def _aux_model() -> str | None:
-    return living_memory.AUX_MODEL.get(db.get_settings().get("llm_provider", "grok"))
+    return aux_model(db.get_settings().get("llm_provider", "grok"))
 
 
 def _take_chunk(rows: list) -> list:
