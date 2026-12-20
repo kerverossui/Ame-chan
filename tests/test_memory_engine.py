@@ -242,3 +242,110 @@ class LanguageCheckTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class LlmClientTest(unittest.TestCase):
+    """The provider client: retries, timeouts, encoding, helper-model fallback."""
+
+    @classmethod
+    def setUpClass(cls):
+        db.init_db()
+        consolidator.init()
+        db.set_settings(llm_provider="deepseek", deepseek_api_key="sk-test-123456789",
+                        deepseek_model="deepseek-v4-pro")
+
+    def setUp(self):
+        import llm
+        self.llm = llm
+        self.sent = []
+        self._orig_sleep = llm.time.sleep
+        llm.time.sleep = lambda s: None
+
+    def tearDown(self):
+        self.llm.time.sleep = self._orig_sleep
+        requests.post = _fake_post
+
+    def test_read_timeout_is_not_retried(self):
+        def post(url, headers=None, json=None, timeout=None, stream=False):
+            self.sent.append(json["model"])
+            raise requests.exceptions.ReadTimeout("slow")
+        requests.post = post
+        with self.assertRaises(main.HTTPException) as cm:
+            self.llm.call_llm([{"role": "user", "content": "hi"}])
+        self.assertEqual(cm.exception.status_code, 504)
+        self.assertEqual(len(self.sent), 1)          # one request, never billed twice
+
+    def test_helper_model_rejected_falls_back_to_main(self):
+        class Bad(_Resp):
+            status_code = 400
+            text = '{"error":{"message":"Model Not Exist"}}'
+
+        def post(url, headers=None, json=None, timeout=None, stream=False):
+            self.sent.append(json["model"])
+            if json["model"] == "deepseek-v4-flash":
+                return Bad({})
+            return _Resp({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                          "usage": {}})
+        requests.post = post
+        out = self.llm.call_llm([{"role": "user", "content": "hi"}], model="deepseek-v4-flash",
+                                reasoning=None)
+        self.assertEqual(out, "ok")
+        self.assertEqual(self.sent, ["deepseek-v4-flash", "deepseek-v4-pro"])
+
+    def test_retry_after_decimal_and_capped(self):
+        class R:
+            headers = {"retry-after": "1.5"}
+        self.assertEqual(self.llm._retry_after(R, 1), 1.5)
+        R.headers = {"retry-after": "9999"}
+        self.assertEqual(self.llm._retry_after(R, 1), 30.0)
+        R.headers = {"retry-after": "soon"}
+        self.assertEqual(self.llm._retry_after(R, 2), 2)
+
+    def test_stream_without_charset_keeps_accents(self):
+        text = "—¡Ay, ya llegaste! qué rico «no lo arruines»"
+
+        class S:
+            status_code = 200
+            encoding = "ISO-8859-1"        # what requests guesses for text/* without charset
+
+            def iter_lines(self, chunk_size=1, decode_unicode=False):
+                for i in range(0, len(text), 5):
+                    line = "data: " + json.dumps(
+                        {"choices": [{"delta": {"content": text[i:i + 5]}}]}, ensure_ascii=False)
+                    raw = line.encode("utf-8")
+                    yield raw.decode(self.encoding) if decode_unicode else raw
+                yield "data: [DONE]"
+
+            def close(self):
+                pass
+        requests.post = lambda *a, **k: S()
+        out = "".join(t for kind, t in self.llm.stream_llm([{"role": "user", "content": "x"}])
+                      if kind == "delta")
+        self.assertEqual(out, text)
+
+
+class OnboardingProfileTest(unittest.TestCase):
+    def test_wizard_saves_likes_dislikes_birthday(self):
+        db.init_db()
+        with TestClient(main.app, base_url=BASE, client=("127.0.0.1", 50000)) as c:
+            body = {"language": "es-pe", "user_name": "Jim", "user_gender": "male",
+                    "user_bio": "médico", "user_likes": "anime, dibujar",
+                    "user_dislikes": "el ruido", "user_birthday": "07-24",
+                    "llm_provider": "deepseek", "deepseek_api_key": "sk-test-123456789"}
+            self.assertEqual(c.post("/onboarding", json=body).status_code, 200)
+            p = db.get_profile()
+            self.assertEqual((p["user_likes"], p["user_dislikes"], p["user_birthday"]),
+                             ("anime, dibujar", "el ruido", "07-24"))
+            body["user_birthday"] = "1989-07"          # anything but MM-DD is dropped
+            c.post("/onboarding", json=body)
+            self.assertEqual(db.get_profile()["user_birthday"], "")
+
+
+class FontsTest(unittest.TestCase):
+    def test_bundled_fonts_are_served(self):
+        db.init_db()
+        with TestClient(main.app, base_url=BASE, client=("127.0.0.1", 50000)) as c:
+            for f in ("inter-latin-wght-normal.woff2", "dotgothic16-latin-400-normal.woff2"):
+                r = c.get(f"/fonts/{f}")
+                self.assertEqual(r.status_code, 200, f)
+                self.assertGreater(len(r.content), 1000)
