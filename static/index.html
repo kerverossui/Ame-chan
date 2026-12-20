@@ -19,10 +19,32 @@
     --accent:#b8935a; --accent-soft:#6e5738; --text:#ece7e0; --dim:#9c948a;
     --line:#2a2724; --innervoice:#8fc3e0;
   }
+  /* Type: Inter (open, close to X's Chirp), bundled in /fonts. Japanese,
+     Korean and Chinese fall back to the system's own fonts. */
+  @font-face{ font-family:"Inter"; font-style:normal; font-weight:100 900; font-display:swap;
+    src:url("/fonts/inter-latin-wght-normal.woff2") format("woff2-variations"), url("/fonts/inter-latin-wght-normal.woff2") format("woff2");
+    unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  @font-face{ font-family:"Inter"; font-style:normal; font-weight:100 900; font-display:swap;
+    src:url("/fonts/inter-latin-ext-wght-normal.woff2") format("woff2-variations"), url("/fonts/inter-latin-ext-wght-normal.woff2") format("woff2");
+    unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+  @font-face{ font-family:"Inter"; font-style:italic; font-weight:100 900; font-display:swap;
+    src:url("/fonts/inter-latin-wght-italic.woff2") format("woff2-variations"), url("/fonts/inter-latin-wght-italic.woff2") format("woff2");
+    unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  @font-face{ font-family:"Inter"; font-style:italic; font-weight:100 900; font-display:swap;
+    src:url("/fonts/inter-latin-ext-wght-italic.woff2") format("woff2-variations"), url("/fonts/inter-latin-ext-wght-italic.woff2") format("woff2");
+    unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+  @font-face{ font-family:"DotGothic16"; font-style:normal; font-weight:400; font-display:swap;
+    src:url("/fonts/dotgothic16-latin-400-normal.woff2") format("woff2"); unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-2025,U+2027-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  @font-face{ font-family:"DotGothic16"; font-style:normal; font-weight:400; font-display:swap;
+    src:url("/fonts/dotgothic16-latin-ext-400-normal.woff2") format("woff2"); unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF; }
   * { box-sizing:border-box; }
+  /* Form controls don't inherit the page font by default. */
+  button, input, textarea, select{ font-family:inherit; }
   body{
     margin:0; background:var(--bg); color:var(--text);
-    font-family:-apple-system,'Segoe UI',sans-serif;
+    font-family:"Inter",-apple-system,"Segoe UI",Roboto,Helvetica,Arial,
+                "Hiragino Sans","Yu Gothic UI","Meiryo","Malgun Gothic","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
     height:100vh; display:flex; flex-direction:column;
     transition: height 0.25s ease;
   }
@@ -77,6 +99,9 @@
   #consoleLines .err{ color:#e07a6e; }
   #chat{
     flex:1; overflow-y:auto; overflow-x:hidden; padding:16px;
+    /* One centered reading column, like X's 600px timeline: about 65-75
+       characters per line. The scrollbar stays at the window's edge. */
+    padding-inline:max(16px, calc((100% - var(--column, 560px)) / 2));
     display:flex; flex-direction:column; gap:10px;
     /* No scroll-behavior:smooth: the first load must jump to the bottom
        at once. Smooth scrolling is requested where it's wanted. */
@@ -106,14 +131,20 @@
   }
   #inputbar{ transition: transform 0.2s ease; }
   .bubble{
-    max-width:80%; padding:12px 14px; border-radius:14px;
-    line-height:1.45; font-size:15px;
+    max-width:85%; padding:12px 16px; border-radius:16px;
+    line-height:1.5; font-size:16px;
     overflow-wrap:break-word;
   }
-  /* Two visual layers: dimmed italic narration, bright dialogue.
-     formatAssistantHTML decides it line by line, not the model. */
-  .msg-line{ margin:0 0 10px 0; }
+  .bubble.assistant{ max-width:100%; }
+  /* Two visual layers: dimmed narration, bright dialogue.
+     formatAssistantHTML decides it line by line, not the model.
+     Readability: a whole narration paragraph stays upright (long italic
+     blocks read slower); a short action tucked inside a line of dialogue
+     stays italic so it still stands apart. Paragraph gap = half a line,
+     so paragraph-to-paragraph is 1.5x the line spacing (WCAG 1.4.8). */
+  .msg-line{ margin:0 0 .75em 0; }
   .msg-narration{ font-style:italic; color:#9d9490; }
+  .msg-line > .msg-narration:only-child{ font-style:normal; }
   .msg-dialogue{  font-style:normal; color:#efe9e4; }
   .msg-innervoice{ font-style:normal; color:var(--innervoice); }
   .bubble.assistant div > div:last-child{ margin-bottom:0; }
@@ -158,6 +189,7 @@
   #inputbar{
     display:flex; align-items:center; gap:10px;
     padding:10px 16px; border-top:1px solid var(--line);
+    padding-inline:max(16px, calc((100% - var(--column, 560px)) / 2));
   }
   #inputbar input{
     flex:1; background:var(--bubble); border:none; border-radius:24px;
@@ -202,7 +234,7 @@
   #profileModal label, #settingsModal label, #onboardingModal label{
     display:block; font-size:12px; color:var(--dim); margin:12px 0 4px;
   }
-  #profileModal input[type=text], #profileModal input[type=date], #settingsModal select, #settingsModal input[type=text], #onboardingModal input[type=text], #onboardingModal select{
+  #profileModal input[type=text], #profileModal input[type=date], #settingsModal select, #settingsModal input[type=text], #onboardingModal input[type=text], #onboardingModal input[type=date], #onboardingModal select{
     width:100%; background:var(--bg); color:var(--text);
     border:1px solid var(--line); border-radius:8px; padding:8px; font-size:14px;
   }
@@ -273,7 +305,7 @@
     #pinbar{ padding:6px 10px; gap:6px; flex-wrap:nowrap; }
     .chip{ font-size:12px; padding:5px 9px; white-space:nowrap; }
     #chat{ padding:12px 10px; gap:8px; }
-    .bubble{ max-width:88%; font-size:14px; padding:10px 12px; }
+    .bubble{ max-width:92%; font-size:16px; padding:10px 14px; }
     #inputbar{ padding:8px 10px; gap:6px; }
     #inputbar input{ padding:10px 12px; font-size:14px; }
     #inputbar button{ width:36px; height:36px; font-size:16px; }
@@ -393,6 +425,50 @@ html[data-theme="light"] #chat::-webkit-scrollbar-thumb:hover{ background:#a9d9f
 html[data-theme="light"] #consolePanel{ background:#0d0c0e; }
 html[data-theme="light"] #consoleBar{ color:#9c948a; }
 html[data-theme="light"] #consoleBar button, html[data-theme="light"] #consoleBar select{ background:#1c1a1d; color:#9c948a; border-color:#2a2724; }
+
+/* ── Setup wizard: theme picker ─────────────────────────────────────── */
+.ob-theme-row{ display:flex; gap:10px; margin:0 0 18px; }
+.ob-theme{
+  flex:1; height:104px; position:relative; overflow:hidden; padding:0; cursor:pointer;
+  border-radius:12px; border:2px solid transparent; outline:none;
+  box-shadow:0 1px 4px rgba(0,0,0,.35); transition:transform .12s, border-color .15s;
+}
+.ob-theme:hover{ transform:translateY(-1px); }
+.ob-theme:focus-visible{ border-color:var(--innervoice); }
+.ob-theme.active{ border-color:var(--accent); box-shadow:0 0 0 2px var(--accent); }
+.ob-theme-dark{ background:#131215; }
+.ob-theme-light{ background:#ee98ee url("data:image/png;base64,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") repeat; image-rendering:pixelated; }
+.ob-theme-icon{ position:absolute; top:6px; right:8px; font-size:22px; line-height:1; }
+.ob-mini{ position:absolute; height:14px; border-radius:6px; }
+.ob-mini.ame{ left:10px; top:30px; width:58%; }
+.ob-mini.you{ right:10px; top:52px; width:44%; }
+.ob-mini.ame.short{ top:74px; width:36%; }
+.ob-theme-dark .ob-mini.ame{ background:#1c1a1d; box-shadow:0 0 0 1px #2a2724; }
+.ob-theme-dark .ob-mini.you{ background:#2a2320; }
+.ob-theme-light .ob-mini.ame{ background:#cce4fc; box-shadow:inset -2px -2px 0 #bdcef4; }
+.ob-theme-light .ob-mini.you{ background:#4cec62; box-shadow:inset -2px -2px 0 #44b06f; }
+
+/* Light theme type: DotGothic16, a pixel font close to the JINE's. Its grid
+   is 16px, so text stays at 16 to keep the pixels sharp; a pixel face has
+   no italics, so the actions inside a line keep only their colour. */
+html[data-theme="light"] body{
+  font-family:"DotGothic16","Inter",-apple-system,"Segoe UI",
+              "Hiragino Sans","Yu Gothic UI","Meiryo","Malgun Gothic","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:none; text-rendering:optimizeSpeed;
+}
+html[data-theme="light"] .bubble{ font-size:16px; line-height:1.625; letter-spacing:.02em; }
+html[data-theme="light"] .msg-narration{ font-style:normal; }
+/* Spoken lines much heavier than narration and thoughts. A pixel face has
+   one weight and the browser's fake bold smears it, so each stroke is
+   doubled one pixel to the right (pixel-art bold), with a touch more
+   letter spacing so the letters don't fuse. */
+html[data-theme="light"] .msg-dialogue{
+  color:#5a3fc4;          /* lighter than #441eb0 once doubled; 5.5:1 on the bubble */
+  text-shadow:1px 0 0 currentColor, .5px 0 0 currentColor;
+  letter-spacing:.06em;
+}
+html[data-theme="light"] .chip, html[data-theme="light"] #inputbar input{ font-size:16px; }
+html[data-theme="light"] header h1{ font-size:16px; }
 </style>
 </head>
 <body>
@@ -522,6 +598,17 @@ html[data-theme="light"] #consoleBar button, html[data-theme="light"] #consoleBa
     <!-- Step 1: language. Always shown in each language's native name, so it
          needs no translation of its own. -->
     <div class="ob-step active" id="obStep1">
+      <!-- Theme: two big previews, no words needed before a language exists. -->
+      <div class="ob-theme-row" role="radiogroup" aria-label="Theme">
+        <button type="button" class="ob-theme ob-theme-dark" data-theme-choice="dark" role="radio" aria-label="Dark" onclick="obPickTheme('dark')">
+          <span class="ob-theme-icon">🌙</span>
+          <span class="ob-mini ame"></span><span class="ob-mini you"></span><span class="ob-mini ame short"></span>
+        </button>
+        <button type="button" class="ob-theme ob-theme-light" data-theme-choice="light" role="radio" aria-label="Light" onclick="obPickTheme('light')">
+          <span class="ob-theme-icon">☀️</span>
+          <span class="ob-mini ame"></span><span class="ob-mini you"></span><span class="ob-mini ame short"></span>
+        </button>
+      </div>
       <b>🌐 Language</b>
       <div class="ob-sub">Pick the language Ame will use with you.</div>
       <div id="obLanguageOptions"></div>
@@ -545,6 +632,15 @@ html[data-theme="light"] #consoleBar button, html[data-theme="light"] #consoleBa
 
       <label id="obBioLabel">A short bio (optional)</label>
       <textarea id="obUserBio"></textarea>
+
+      <label id="obLikesLabel">Likes (optional)</label>
+      <textarea id="obUserLikes" style="min-height:52px"></textarea>
+
+      <label id="obDislikesLabel">Dislikes (optional)</label>
+      <textarea id="obUserDislikes" style="min-height:52px"></textarea>
+
+      <label id="obBirthdayLabel">Birthday (optional)</label>
+      <input type="date" id="obUserBirthday" autocomplete="off" data-lpignore="true">
 
       <button class="save-btn" id="obNextBtn" onclick="goToObStep3()">Next</button>
     </div>
@@ -2024,6 +2120,9 @@ const OB_STRINGS = {
     visionNo: "This model/engine cannot see images — text only.",
     visionUnknown: "Custom model — image support unknown, check its docs.",
     reasoningEffortLabel: "Reasoning effort", thinkingLabel: "Enable extended thinking (slower, more thorough)",
+    likesLabel: "Likes (optional)", likesPlaceholder: "e.g. coffee, rainy days, old sci-fi movies",
+    dislikesLabel: "Dislikes (optional)", dislikesPlaceholder: "e.g. loud noises, being rushed",
+    birthdayLabel: "Birthday (optional)",
     finishBtn: "Start",
   },
   'es-mx': {
@@ -2038,6 +2137,9 @@ const OB_STRINGS = {
     visionNo: "Este modelo/motor no puede ver imágenes — solo texto.",
     visionUnknown: "Modelo personalizado — no sabemos si reconoce imágenes, revisa su documentación.",
     reasoningEffortLabel: "Nivel de razonamiento", thinkingLabel: "Activar pensamiento extendido (más lento, más detallado)",
+    likesLabel: "Lo que te gusta (opcional)", likesPlaceholder: "ej. el café, los días de lluvia, el anime",
+    dislikesLabel: "Lo que no te gusta (opcional)", dislikesPlaceholder: "ej. el ruido, que te apuren",
+    birthdayLabel: "Tu cumpleaños (opcional)",
     finishBtn: "Empezar",
   },
   'es-pe': {
@@ -2052,6 +2154,9 @@ const OB_STRINGS = {
     visionNo: "Este modelo/motor no puede ver imágenes — solo texto.",
     visionUnknown: "Modelo personalizado — no sabemos si reconoce imágenes, revisa su documentación.",
     reasoningEffortLabel: "Nivel de razonamiento", thinkingLabel: "Activar pensamiento extendido (más lento, más detallado)",
+    likesLabel: "Lo que te gusta (opcional)", likesPlaceholder: "ej. el café, los días de lluvia, el anime",
+    dislikesLabel: "Lo que no te gusta (opcional)", dislikesPlaceholder: "ej. el ruido, que te apuren",
+    birthdayLabel: "Tu cumpleaños (opcional)",
     finishBtn: "Empezar",
   },
   'es-ar': {
@@ -2066,6 +2171,9 @@ const OB_STRINGS = {
     visionNo: "Este modelo/motor no puede ver imágenes — solo texto.",
     visionUnknown: "Modelo personalizado — no sabemos si reconoce imágenes, revisá su documentación.",
     reasoningEffortLabel: "Nivel de razonamiento", thinkingLabel: "Activar pensamiento extendido (más lento, más detallado)",
+    likesLabel: "Lo que te gusta (opcional)", likesPlaceholder: "ej. el café, los días de lluvia, el animé",
+    dislikesLabel: "Lo que no te gusta (opcional)", dislikesPlaceholder: "ej. el ruido, que te apuren",
+    birthdayLabel: "Tu cumpleaños (opcional)",
     finishBtn: "Empezar",
   },
   'es-es': {
@@ -2080,6 +2188,9 @@ const OB_STRINGS = {
     visionNo: "Este modelo/motor no puede ver imágenes — solo texto.",
     visionUnknown: "Modelo personalizado — no sabemos si reconoce imágenes, revisa su documentación.",
     reasoningEffortLabel: "Nivel de razonamiento", thinkingLabel: "Activar pensamiento extendido (más lento, más detallado)",
+    likesLabel: "Lo que te gusta (opcional)", likesPlaceholder: "p. ej. el café, los días de lluvia, el anime",
+    dislikesLabel: "Lo que no te gusta (opcional)", dislikesPlaceholder: "p. ej. el ruido, que te metan prisa",
+    birthdayLabel: "Tu cumpleaños (opcional)",
     finishBtn: "Empezar",
   },
   'it': {
@@ -2094,6 +2205,9 @@ const OB_STRINGS = {
     visionNo: "Questo modello/motore non può vedere immagini — solo testo.",
     visionUnknown: "Modello personalizzato — supporto immagini sconosciuto, controlla la sua documentazione.",
     reasoningEffortLabel: "Livello di ragionamento", thinkingLabel: "Attiva pensiero esteso (più lento, più approfondito)",
+    likesLabel: "Cosa ti piace (opzionale)", likesPlaceholder: "es. il caffè, i giorni di pioggia, gli anime",
+    dislikesLabel: "Cosa non ti piace (opzionale)", dislikesPlaceholder: "es. i rumori forti, la fretta",
+    birthdayLabel: "Il tuo compleanno (opzionale)",
     finishBtn: "Inizia",
   },
   'ja': {
@@ -2108,6 +2222,9 @@ const OB_STRINGS = {
     visionNo: "このモデル／エンジンは画像を認識できません（テキストのみ）。",
     visionUnknown: "カスタムモデル — 画像に対応しているか不明です。ドキュメントを確認してね。",
     reasoningEffortLabel: "推論の強さ", thinkingLabel: "拡張思考を有効にする（遅いけどより丁寧）",
+    likesLabel: "好きなもの（任意）", likesPlaceholder: "例：コーヒー、雨の日、アニメ",
+    dislikesLabel: "苦手なもの（任意）", dislikesPlaceholder: "例：大きな音、急かされること",
+    birthdayLabel: "誕生日（任意）",
     finishBtn: "はじめる",
   },
   'ko': {
@@ -2122,6 +2239,9 @@ const OB_STRINGS = {
     visionNo: "이 모델/엔진은 이미지를 인식할 수 없어요 — 텍스트만 가능.",
     visionUnknown: "커스텀 모델 — 이미지 인식 여부를 알 수 없어요. 문서를 확인해 주세요.",
     reasoningEffortLabel: "추론 강도", thinkingLabel: "확장 사고 활성화 (느리지만 더 꼼꼼함)",
+    likesLabel: "좋아하는 것 (선택)", likesPlaceholder: "예: 커피, 비 오는 날, 애니메이션",
+    dislikesLabel: "싫어하는 것 (선택)", dislikesPlaceholder: "예: 시끄러운 소리, 재촉받는 것",
+    birthdayLabel: "생일 (선택)",
     finishBtn: "시작하기",
   },
   'zh': {
@@ -2136,6 +2256,9 @@ const OB_STRINGS = {
     visionNo: "这个模型/引擎无法识别图片 — 仅支持文本。",
     visionUnknown: "自定义模型 — 是否支持图片未知，请查看其文档。",
     reasoningEffortLabel: "推理强度", thinkingLabel: "启用扩展思考（更慢，但更周全）",
+    likesLabel: "喜欢的东西（可选）", likesPlaceholder: "例如：咖啡、下雨天、动漫",
+    dislikesLabel: "不喜欢的东西（可选）", dislikesPlaceholder: "例如：噪音、被催促",
+    birthdayLabel: "生日（可选）",
     finishBtn: "开始",
   },
 };
@@ -2215,6 +2338,11 @@ function applyObTranslations(code){
   document.getElementById('obGenderOther').textContent = t.other;
   document.getElementById('obBioLabel').textContent = t.bioLabel;
   document.getElementById('obUserBio').placeholder = t.bioPlaceholder;
+  document.getElementById('obLikesLabel').textContent = t.likesLabel;
+  document.getElementById('obUserLikes').placeholder = t.likesPlaceholder;
+  document.getElementById('obDislikesLabel').textContent = t.dislikesLabel;
+  document.getElementById('obUserDislikes').placeholder = t.dislikesPlaceholder;
+  document.getElementById('obBirthdayLabel').textContent = t.birthdayLabel;
   document.getElementById('obNextBtn').textContent = t.nextBtn;
   document.getElementById('obStep3Title').textContent = t.title3;
   document.getElementById('obStep3Sub').textContent = t.sub3;
@@ -2303,7 +2431,38 @@ function openOnboarding(){
   document.getElementById('obStep1').classList.add('active');
   document.getElementById('obStep2').classList.remove('active');
   document.getElementById('obStep3').classList.remove('active');
+  markObTheme();
+  prefillObProfile();
   document.getElementById('onboardingModal').style.display = 'flex';
+}
+
+function obPickTheme(choice){
+  setTheme(choice);
+  markObTheme();
+}
+
+function markObTheme(){
+  const current = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  document.querySelectorAll('.ob-theme').forEach(el => {
+    const on = el.dataset.themeChoice === current;
+    el.classList.toggle('active', on);
+    el.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+}
+
+// If the wizard runs again, start from what's already saved instead of
+// blanking the profile.
+async function prefillObProfile(){
+  try {
+    const p = await (await fetch('/profile')).json();
+    const set = (id, v) => { const el = document.getElementById(id); if (v && !el.value) el.value = v; };
+    set('obUserName', p.user_name);
+    set('obUserBio', p.user_bio);
+    set('obUserLikes', p.user_likes);
+    set('obUserDislikes', p.user_dislikes);
+    if (p.user_gender) document.getElementById('obUserGender').value = p.user_gender;
+    if (p.user_birthday && /^\d{2}-\d{2}$/.test(p.user_birthday)) set('obUserBirthday', '2000-' + p.user_birthday);
+  } catch(_) {}
 }
 
 function selectObLanguage(code){
@@ -2325,6 +2484,10 @@ async function finishOnboarding(){
     user_name: name,
     user_gender: document.getElementById('obUserGender').value,
     user_bio: document.getElementById('obUserBio').value.trim(),
+    user_likes: document.getElementById('obUserLikes').value.trim(),
+    user_dislikes: document.getElementById('obUserDislikes').value.trim(),
+    // "MM-DD" only, the year is dropped (same as the Profile window)
+    user_birthday: (document.getElementById('obUserBirthday').value || '').slice(5),
     llm_provider: obSelectedProvider,
   };
   // Only the key/model of the chosen engine is sent — the others keep their
@@ -2642,12 +2805,15 @@ function copyConsole(){
 try { if(localStorage.getItem('ameConsoleOpen') === '1') window.addEventListener('load', toggleConsole); } catch(_){}
 
 // Dark (default) / light theme. The choice lives in this browser only.
-function toggleTheme(){
-  const light = document.documentElement.dataset.theme !== 'light';
+function setTheme(choice){
+  const light = choice === 'light';
   if(light) document.documentElement.dataset.theme = 'light';
   else delete document.documentElement.dataset.theme;
   try { localStorage.setItem('ameTheme', light ? 'light' : 'dark'); } catch(_){}
   syncThemeSwitch();
+}
+function toggleTheme(){
+  setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
 }
 function syncThemeSwitch(){
   const sw = document.getElementById('themeSwitch');
