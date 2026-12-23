@@ -328,8 +328,8 @@ class OnboardingProfileTest(unittest.TestCase):
     def test_wizard_saves_likes_dislikes_birthday(self):
         db.init_db()
         with TestClient(main.app, base_url=BASE, client=("127.0.0.1", 50000)) as c:
-            body = {"language": "es-pe", "user_name": "Jim", "user_gender": "male",
-                    "user_bio": "médico", "user_likes": "anime, dibujar",
+            body = {"language": "es-pe", "user_name": "Alex", "user_gender": "male",
+                    "user_bio": "enfermero", "user_likes": "anime, dibujar",
                     "user_dislikes": "el ruido", "user_birthday": "07-24",
                     "llm_provider": "deepseek", "deepseek_api_key": "sk-test-123456789"}
             self.assertEqual(c.post("/onboarding", json=body).status_code, 200)
@@ -349,3 +349,101 @@ class FontsTest(unittest.TestCase):
                 r = c.get(f"/fonts/{f}")
                 self.assertEqual(r.status_code, 200, f)
                 self.assertGreater(len(r.content), 1000)
+
+
+class StoryCapTest(unittest.TestCase):
+    """A story over its cap used to lose its END (the newest events), so it
+    froze. Now it's shortened, or the oldest part goes."""
+
+    def setUp(self):
+        db.init_db()
+        db.set_settings(llm_provider="deepseek", deepseek_api_key="sk-test-123456789",
+                        language="es-pe")
+
+    def tearDown(self):
+        requests.post = _fake_post
+
+    def _post_returning(self, text):
+        def post(url, headers=None, json=None, timeout=None, stream=False):
+            return _Resp({"choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+                          "usage": {}})
+        return post
+
+    def test_newest_events_survive_when_shortening_fails(self):
+        requests.post = self._post_returning("no")          # useless answer
+        old = "Se conocieron por Dinder. " + "Pasó algo viejo. " * 200
+        story = consolidator._fit_story(old + "Ahora son novios.", "es-pe")
+        self.assertLessEqual(len(story), consolidator.STORY_CAP)
+        self.assertTrue(story.startswith("Se conocieron por Dinder."))
+        self.assertTrue(story.endswith("Ahora son novios."))
+
+    def test_shortened_by_the_model(self):
+        short = "Se conocieron por Dinder. " * 10 + "Ahora son novios y celebran Navidad el 24."
+        requests.post = self._post_returning(short)
+        story = consolidator._fit_story("x. " * 2000, "es-pe")
+        self.assertEqual(story, short)
+
+    def test_repair_rebuilds_once_from_all_chapters(self):
+        with db.db_ctx() as conn:
+            conn.execute("DELETE FROM summaries")
+        db.save_summary(1, 10, "Se conocieron por Dinder.")
+        db.save_summary(11, 20, "Él le pidió que fuera su novia y ella aceptó.")
+        db.set_story_rev(0)
+        seen = {}
+
+        def post(url, headers=None, json=None, timeout=None, stream=False):
+            seen["text"] = json["messages"][1]["content"]
+            return _Resp({"choices": [{"message": {"content": "Historia nueva. " * 20},
+                                       "finish_reason": "stop"}], "usage": {}})
+        requests.post = post
+        self.assertTrue(consolidator.repair_story())
+        self.assertIn("novia", seen["text"])
+        self.assertEqual(db.get_story_so_far(), ("Historia nueva. " * 20).strip())
+        self.assertEqual(db.get_story_rev(), 1)
+        seen.clear()
+        self.assertTrue(consolidator.repair_story())         # only once
+        self.assertEqual(seen, {})
+
+
+class CondenseTest(unittest.TestCase):
+    """Condensing a full memory file used to be cut at max_tokens every
+    time, and the cut part was the newest facts."""
+
+    def setUp(self):
+        import living_memory
+        self.lm = living_memory
+        db.init_db()
+        db.set_settings(llm_provider="deepseek", deepseek_api_key="sk-test-123456789")
+        living_memory.init()
+        self.entry = {"slug": living_memory.ALWAYS_ENTRY, "name": "Ame and the user", "keys": []}
+        old = [f"Hecho viejo número {i}, con bastante detalle para ocupar espacio en el archivo." for i in range(60)]
+        new = ["Al principio ella dijo que no tenía novio.", "Él le pidió que fuera su novia y ella aceptó."]
+        living_memory._write_entry(dict(self.entry, facts=old + new))
+
+    def tearDown(self):
+        requests.post = _fake_post
+
+    def _facts(self):
+        return self.lm.entries()[self.lm.ALWAYS_ENTRY]["facts"]
+
+    def _reply(self, content, finish="stop"):
+        def post(url, headers=None, json=None, timeout=None, stream=False):
+            return _Resp({"choices": [{"message": {"content": content}, "finish_reason": finish}],
+                          "usage": {}})
+        return post
+
+    def test_cut_off_answer_is_never_written(self):
+        requests.post = self._reply("- Hecho viejo resumido\n- Otro\n- Y otro que se cor", "length")
+        self.lm._condense_if_needed("es-pe")
+        facts = self._facts()
+        self.assertEqual(facts[-1], "Él le pidió que fuera su novia y ella aceptó.")
+        self.assertNotIn("Y otro que se cor", facts)
+        self.assertTrue(self.lm._fits(facts))
+
+    def test_newest_kept_word_for_word(self):
+        requests.post = self._reply("- Se conocieron por Dinder.\n- Viven juntos en Tokio.\n- Él cocina.")
+        self.lm._condense_if_needed("es-pe")
+        facts = self._facts()
+        self.assertEqual(facts[:3], ["Se conocieron por Dinder.", "Viven juntos en Tokio.", "Él cocina."])
+        self.assertEqual(facts[-1], "Él le pidió que fuera su novia y ella aceptó.")
+        self.assertEqual(len(facts), 3 + self.lm.KEEP_NEWEST)

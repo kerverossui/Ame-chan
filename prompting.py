@@ -39,6 +39,7 @@ enforcers.py (post-processing), canon.py and living_memory.py.
 import base64
 import os
 import re
+from datetime import datetime
 
 import canon
 import consolidator
@@ -533,6 +534,12 @@ def build_messages(user_input: str, image_path: str | None = None,
                 f"It's still {user_label}'s birthday; she already celebrated "
                 "earlier today. Background only — mention it in passing if "
                 "it fits.")
+
+    # The real date and time: the model can't know them, and holidays, the
+    # night or a morning matter to her. Background, not a topic.
+    now = datetime.now()
+    context.append(f"Now, on {user_label}'s clock: {now.strftime('%A')}, {now.day} "
+                   f"{now.strftime('%B %Y')}, {now.strftime('%H:%M')}. Background only.")
 
     gap = None if continuation else consolidator.time_apart_note(user_label)
     if gap:

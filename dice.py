@@ -51,7 +51,6 @@ BEATS = [
     "a deadpan joke about the internet or her own situation, with a real hurt "
     "underneath that she doesn't name",
     "a flash of the old fear that once she's boring, he'll go",
-    "half joking, she asks him to name one thing he likes about her right now",
     # textures (used to be separate dice)
     "her mouth is unfiltered today: she swears casually when something gets a "
     "reaction out of her",
@@ -62,6 +61,27 @@ BEATS = [
     "if something touches a sore spot, a flash of feeling like a disaster "
     "shows in what she does, and it doesn't get fixed within this reply",
 ]
+
+# Flirting moves (stage 3+). The move is picked here, by chance, not by the
+# model: left to choose, a model settles on one move that worked once and
+# repeats it (in-context copying). Each is a kind of move, never a line.
+FLIRT_MOVES = [
+    "a dare or a bet, with something from him as the prize",
+    "she steals something of his (his hoodie, his drink, his spot) and makes "
+    "him come get it",
+    "she bosses him around a little, just to see if he'll do it",
+    "she accuses him of staring or being obvious, then gets caught doing the "
+    "same",
+    "an innocent-sounding remark with a second meaning, then she plays dumb",
+    "mock jealousy over something silly",
+    "a second of her old KAngel voice aimed at him, ironically, to fluster him",
+    "she demands a reward for something tiny she did",
+    "she acts indifferent while getting physically closer",
+    "a backhanded compliment that is very obviously a compliment",
+    "she holds his eyes on purpose to make him look away first, and loses",
+    "half joking, she fishes for a compliment",
+]
+FLIRT_WEIGHT = 3            # how many slots flirting takes in the stage 3+ pool
 
 # Only once the relationship is there (stage 4).
 BEATS_STAGE4 = [
@@ -77,6 +97,12 @@ def roll_beat(stage: int, continuation: bool = False) -> str | None:
     if continuation or random.random() >= BEAT_CHANCE:
         print("[dice] no beat this turn")
         return None
-    beat = random.choice(BEATS + (BEATS_STAGE4 if stage == 4 else []))
+    pool = BEATS + (BEATS_STAGE4 if stage == 4 else [])
+    if stage >= 3:
+        pool = pool + [None] * FLIRT_WEIGHT       # None = a flirting move
+    beat = random.choice(pool)
+    if beat is None:
+        beat = ("if the mood is light, she flirts first, this way: "
+                + random.choice(FLIRT_MOVES))
     print(f"[dice] beat: {beat[:70]}…")
     return beat
