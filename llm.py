@@ -167,10 +167,15 @@ def _build_request(messages: list, max_tokens: int, temperature: float,
     return provider, label, model, url, headers, payload
 
 
+class TruncatedReply(Exception):
+    """The reply hit max_tokens. Raised only with strict=True: memory and
+    rewrite helpers must not save half a text (the cut part is the newest)."""
+
+
 def call_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
              conv_id: str | None = None, provider: str | None = None,
              model: str | None = None, reasoning: str | None = "default",
-             _is_retry: bool = False) -> str:
+             _is_retry: bool = False, strict: bool = False) -> str:
     """Calls the configured engine. provider/model pick a one-off
     combination (e.g. a cheaper model of the same engine) without touching
     the settings. reasoning='default' uses the saved value; None leaves it
@@ -246,7 +251,7 @@ def call_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
                   f"({resp.status_code}) — using the main model for this call")
             return call_llm(messages, max_tokens=max_tokens, temperature=temperature,
                             conv_id=conv_id, provider=provider, model=None,
-                            reasoning=reasoning, _is_retry=_is_retry)
+                            reasoning=reasoning, _is_retry=_is_retry, strict=strict)
 
         if resp.status_code == 400:
             # Request rejected by the provider (invalid payload, filtered content…):
@@ -282,12 +287,14 @@ def call_llm(messages: list, max_tokens: int = 800, temperature: float = 1.0,
     # the sprite tag goes) is lost. Logged so it can be matched with missing
     # sprites.
     finish = choice.get("finish_reason")
-    if finish == "length":
-        print("[truncated] finish_reason=length — the reply was cut by "
-              "max_tokens; the sprite tag was probably lost this turn.")
-
     _log_usage(provider, payload["model"], data.get("usage") or {}, finish,
                purpose, time.time() - t_start)
+    if finish == "length":
+        if strict:
+            print(f"[truncated] {purpose}: cut at {max_tokens} tokens — not used")
+            raise TruncatedReply(purpose)
+        print(f"[truncated] {purpose}: cut at {max_tokens} tokens"
+              + ("; the sprite tag was probably lost this turn" if purpose == "Ame's reply" else ""))
 
     content = (choice.get("message") or {}).get("content") or ""
     if not content.strip():

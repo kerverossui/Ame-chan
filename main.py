@@ -172,7 +172,11 @@ async def lifespan(app: FastAPI):
 
     # A window left over its limit (an install from before this engine, or
     # folds that failed while offline) is caught up in the background.
-    threading.Thread(target=consolidator.consolidate, daemon=True, name="fold").start()
+    def _memory_upkeep():
+        consolidator.repair_memory()     # once per install (memory cut at its caps)
+        consolidator.consolidate()
+    threading.Thread(target=_memory_upkeep, daemon=True, name="fold").start()
+    print("[startup] server ready", flush=True)
 
     active_provider = settings.get("llm_provider", "grok")
     active_key = settings.get(f"{active_provider}_api_key", "")

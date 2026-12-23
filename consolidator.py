@@ -62,10 +62,11 @@ from app_config import (
     WINDOW_HARD_CAP,
     WINDOW_KEEP,
 )
-from llm import call_llm
+from llm import TruncatedReply, call_llm
 
 CHUNK_INPUT_CAP = 24000     # characters of messages per fold call
 STORY_CAP = 2600            # characters of "story so far" kept
+STORY_TARGET = 2000         # what the fold is asked for (the cap leaves slack)
 STATE_CAP = 900             # characters of "her state" kept
 GAP_SECONDS = 20 * 3600     # a pause this long counts as time apart
 RECENT_CHAPTERS = 2         # latest stretch summaries in the memory block
@@ -230,7 +231,7 @@ Return ONLY one JSON object, with exactly these four keys:
 
 "summary": 3-6 plain sentences, third person, about the NEW MESSAGES only: what happened and where, what the user told her about themselves, promises and plans, names, objects and phrases that became meaningful, running jokes, and how the relationship shifted. Only what is in the text; nothing invented.
 
-"story_so_far": the STORY SO FAR rewritten so it now also covers the new messages, in under 2000 characters. It is the long memory of the whole relationship: keep the threads that still matter (how they met, turning points, promises, open threads, important people), compress older details harder than recent ones, and drop what no longer matters. Never drop a promise or an open thread that is still open.
+"story_so_far": the STORY SO FAR rewritten so it now also covers the new messages, in under 2000 characters (the limit is given next to it). It is the long memory of the whole relationship: keep the threads that still matter (how they met, turning points, promises, open threads, important people), compress older details harder than recent ones, and drop what no longer matters. Never drop a promise or an open thread that is still open.
 
 "her_state": HER STATE rewritten after the new messages: 2-4 sentences, present tense, on how Ame is doing inside right now — her baseline mood and energy, what is weighing on her or lifting her, how close the old patterns are (the internet, the need to be watched, the urge to hurt herself, the collapse), and whether she is getting better, worse or holding. Base it only on what happened: how he treats her, time apart, fights and repairs, good ordinary days, her past being touched, the internet. Mental health moves slowly and both ways, like in a real person: one bad moment dents it, a pattern moves it; real care over time heals, neglect and hurt open old wounds, sometimes all the way down. Describe what she feels and what pulls at her, never methods or amounts.
 
@@ -344,7 +345,9 @@ def _fold(chunk: list, language: str) -> str | None:
     state = db.get_her_state().strip()
     prompt = (f"Language for everything you write: {lang}\n"
               f"The user's name: {user}\n\n"
-              f"STORY SO FAR:\n{story or '(nothing yet: this is the beginning)'}\n\n"
+              f"STORY SO FAR ({len(story)} characters; your rewrite must stay under "
+              f"{STORY_TARGET}: make room by compressing the oldest parts):\n"
+              f"{story or '(nothing yet: this is the beginning)'}\n\n"
               f"HER STATE:\n{state or '(not written yet: start from the character as she is at the beginning: recovered, stable, fragile underneath)'}\n\n"
               "EXISTING FILES: " + (", ".join(e["name"] for e in files.values()) or "(none)")
               + "\n\nCURRENT RELEVANT FILES:\n"
@@ -359,8 +362,13 @@ def _fold(chunk: list, language: str) -> str | None:
         try:
             raw = call_llm([{"role": "system", "content": system},
                             {"role": "user", "content": prompt}],
-                           max_tokens=2500, temperature=0.2, conv_id=CONV_ID,
-                           model=_aux_model(), reasoning=None)
+                           # Folds used up to ~2350 of 2500: a cut reply loses
+                           # its operations (they come last in the JSON).
+                           max_tokens=5000, temperature=0.2, conv_id=CONV_ID,
+                           model=_aux_model(), reasoning=None, strict=True)
+        except TruncatedReply:
+            print("[fold] the reply was cut off — will try again after the next turn")
+            return None
         except Exception as e:
             print(f"[fold] failed, will try again after the next turn "
                   f"(the messages stay in the window): {e}")
@@ -380,14 +388,11 @@ def _fold(chunk: list, language: str) -> str | None:
     log = living_memory.apply_operations(result["operations"])
     for line in log:
         print("[living-memory] " + line)
-    new_story = result["story_so_far"] or db.get_story_so_far()
-    if len(new_story) > STORY_CAP:
-        cut = new_story[:STORY_CAP]
-        new_story = cut[:cut.rfind(".") + 1] or cut
+    new_story = _fit_story(result["story_so_far"] or db.get_story_so_far(), language)
     db.save_summary(chunk[0]["id"], chunk[-1]["id"], result["summary"])
     db.set_story_so_far(new_story)
     if result.get("her_state"):
-        db.set_her_state(result["her_state"][:STATE_CAP])
+        db.set_her_state(_sentences_under(result["her_state"], STATE_CAP))
         print(f"[fold] her state now: {result['her_state'][:160]}")
     db.set_window_start(chunk[-1]["id"])
     living_memory._condense_if_needed(language)
@@ -395,6 +400,105 @@ def _fold(chunk: list, language: str) -> str | None:
           f"{len(new_story)} chars, {len(log)} memory change(s); the window now "
           f"starts after message {chunk[-1]['id']}")
     return result["summary"]
+
+
+_SHORTEN = """You shorten the long-term story of a relationship between a user and Ame, a character in an ongoing story. Rewrite it in under {target} characters, in {lang}. Keep: how they met, every turning point (what they are to each other now), promises and open threads, important people. Compress the oldest parts hardest and keep the most recent events clear. Intimate moments: say so briefly, without detail. Reply with the story only."""
+
+
+def _sentences_under(text: str, cap: int) -> str:
+    """Whole sentences up to cap (never half a sentence)."""
+    text = (text or "").strip()
+    if len(text) <= cap:
+        return text
+    cut = text[:cap]
+    end = max(cut.rfind(p) for p in ".!?。！？")
+    return cut[:end + 1] if end > 0 else cut
+
+
+def _keep_newest(story: str) -> str:
+    """Last resort without AI: the first sentence (how it began) plus the
+    newest sentences that fit. The old code kept the beginning and cut the
+    end, so the newest events never got in and the story froze."""
+    sentences = re.split(r"(?<=[.!?。！？])\s+", story.strip())
+    head = sentences[0][:400]
+    tail, size = [], len(head) + 3
+    for s in reversed(sentences[1:]):
+        if size + len(s) + 1 > STORY_CAP:
+            break
+        tail.insert(0, s)
+        size += len(s) + 1
+    return (head + " … " + " ".join(tail)).strip()
+
+
+def _shorten(text: str, language: str, source: str = "story") -> str | None:
+    lang = LANGUAGE_LABELS.get(language, language)
+    try:
+        out = call_llm([{"role": "system", "content": _SHORTEN.format(target=STORY_TARGET, lang=lang)},
+                        {"role": "user", "content": text}],
+                       max_tokens=2000, temperature=0.2, conv_id=CONV_ID,
+                       model=_aux_model(), reasoning=None, strict=True)
+    except Exception as e:
+        print(f"[story] couldn't shorten the {source}: {e}")
+        return None
+    out = (out or "").strip().strip('"').strip()
+    return out if 200 <= len(out) <= STORY_CAP else None
+
+
+def _fit_story(story: str, language: str) -> str:
+    """The story under its cap without losing what just happened: the cheap
+    model shortens it, and if that fails the oldest sentences go."""
+    story = (story or "").strip()
+    if len(story) <= STORY_CAP:
+        return story
+    short = _shorten(story, language)
+    if short:
+        print(f"[story] {len(story)} → {len(short)} chars (shortened)")
+        return short
+    kept = _keep_newest(story)
+    print(f"[story] {len(story)} → {len(kept)} chars (kept the newest part)")
+    return kept
+
+
+def repair_memory() -> bool:
+    """Once per install, in the background at startup: the story and the
+    always-on memory file are rebuilt from every chapter summary (installs
+    from before the caps stopped cutting the newest events). Retried at the
+    next start if offline."""
+    if db.get_story_rev() >= 2:
+        return True
+    ok = repair_story()
+    if ok:
+        language = db.get_settings().get("language", "en")
+        with _lock:
+            ok = living_memory.repair_from_chapters(db.get_all_summaries(), language)
+    if ok:
+        db.set_story_rev(2)
+    return ok
+
+
+def repair_story() -> bool:
+    """Once per install: rebuild the story from every chapter summary.
+    Before this fix a story over its cap had its end cut at every fold, so
+    it froze and the newest chapters (a relationship change, say) never got
+    in. Runs in the background at startup; retried next start if offline."""
+    if db.get_story_rev() >= 1:
+        return True
+    chapters = db.get_all_summaries()
+    if not chapters:
+        db.set_story_rev(1)
+        return True
+    language = db.get_settings().get("language", "en")
+    text = "\n\n".join(f"Chapter {i}: {c}" for i, c in enumerate(chapters, 1))
+    if len(text) > CHUNK_INPUT_CAP:                 # keep the newest chapters whole
+        text = text[-CHUNK_INPUT_CAP:]
+    with _lock:
+        story = _shorten(text, language, source="chapters")
+        if not story:
+            return False
+        db.set_story_so_far(story)
+        db.set_story_rev(1)
+    print(f"[story] rebuilt from {len(chapters)} chapters: {len(story)} chars")
+    return True
 
 
 def consolidate(force: bool = False, keep: int = WINDOW_KEEP, wait: bool = False) -> str | None:

@@ -205,6 +205,9 @@ def init_db():
             ("story_so_far", "ALTER TABLE settings ADD COLUMN story_so_far TEXT DEFAULT ''"),
             # How she's doing inside, rewritten at every fold (consolidator.py).
             ("her_state", "ALTER TABLE settings ADD COLUMN her_state TEXT DEFAULT ''"),
+            # 1 once the story has been rebuilt from all the chapters (the
+            # story got stuck when over its cap: consolidator.repair_story).
+            ("story_rev", "ALTER TABLE settings ADD COLUMN story_rev INTEGER DEFAULT 0"),
         ]:
             if col not in set_cols:
                 conn.execute(ddl)
@@ -586,6 +589,24 @@ def delete_pin(pin_id: int):
 # ────────────────────────────────────────────────────────────────
 # Summaries
 # ────────────────────────────────────────────────────────────────
+
+def get_all_summaries() -> list[str]:
+    """Every chapter summary, oldest first."""
+    with db_ctx() as conn:
+        rows = conn.execute("SELECT content FROM summaries ORDER BY id").fetchall()
+    return [r["content"] for r in rows]
+
+
+def get_story_rev() -> int:
+    with db_ctx() as conn:
+        row = conn.execute("SELECT COALESCE(story_rev, 0) r FROM settings WHERE id = 1").fetchone()
+    return row["r"] if row else 0
+
+
+def set_story_rev(rev: int):
+    with db_ctx() as conn:
+        conn.execute("UPDATE settings SET story_rev = ? WHERE id = 1", (rev,))
+
 
 def get_recent_summaries(n: int = 2) -> list[str]:
     with db_ctx() as conn:

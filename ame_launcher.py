@@ -953,7 +953,10 @@ class Launcher:
                "--reload", "--reload-include", "character.md", "--reload-include", "config.md",
                "--host", "0.0.0.0" if key else HOST, "--port", str(PORT),
                "--log-level", "warning"]
-        env = dict(os.environ, PYTHONIOENCODING="utf-8", AME_LAUNCHER_PID=str(os.getpid()))
+        # PYTHONUNBUFFERED: stdout goes to a file, and Python only writes a
+        # file every ~8 KB. Without it a hung start leaves an empty log.
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",
+                   AME_LAUNCHER_PID=str(os.getpid()))
         env.pop("AME_ACCESS_KEY", None)
         if key:
             env["AME_ACCESS_KEY"] = key

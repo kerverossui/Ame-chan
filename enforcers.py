@@ -295,11 +295,14 @@ def _rewrite_in_language(text: str, language: str, leak_type: str = "language") 
                 )},
                 {"role": "user", "content": text},
             ],
-            max_tokens=len(text) // 2 + 400,
+            # Room for any script (CJK is ~1 token per character); a cut
+            # rewrite is never used, the original goes out instead.
+            max_tokens=len(text) + 400,
             temperature=0.3,
             conv_id="ame-app-local-language-fix",
             model=_helper_model(),
             reasoning=None,
+            strict=True,
         )
         return (raw or "").strip() or None
     except Exception as e:

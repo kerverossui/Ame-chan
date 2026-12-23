@@ -355,28 +355,98 @@ def apply_operations(ops: list) -> list[str]:
     return log
 
 
+KEEP_NEWEST = 8                   # newest facts kept word for word when condensing
+
+
+def _fits(facts: list[str]) -> bool:
+    return len("\n".join(f"- {f}" for f in facts)) <= ENTRY_CAP
+
+
 def _condense_if_needed(language: str):
+    """A file over ENTRY_CAP is condensed. The newest facts are kept word
+    for word and only the older ones are merged (with the newest shown as
+    reference, so an older fact they contradict is dropped or rewritten).
+    A cut-off or oversized answer is never written: before this, every
+    condense was cut at max_tokens and the cut part was the newest (a new
+    couple, a first night together), so the memory kept forgetting the
+    present."""
+    lang = LANGUAGE_LABELS.get(language, language)
     for entry in list(entries().values()):
-        if len(_facts_text(entry)) <= ENTRY_CAP:
+        if _fits(entry["facts"]):
             continue
-        try:
-            reply = call_llm([
-                {"role": "system", "content": (
-                    f"Condense this memory list to under {ENTRY_CAP // 2} characters in "
-                    f"{LANGUAGE_LABELS.get(language, language)}. Merge duplicates and outdated items, keep EVERY concrete "
-                    "fact that still matters (names, places, objects, promises). Output only "
-                    "the list, one fact per line starting with '- '.")},
-                {"role": "user", "content": _facts_text(entry)},
-            ], max_tokens=1500, temperature=0.2, conv_id="ame-app-living-memory",
-                model=aux_model(db.get_settings().get("llm_provider", "grok")),
-                reasoning=None)
-        except Exception as e:
-            print(f"[living-memory] couldn't condense {entry['name']}: {e}")
-            continue
-        facts = [l[2:].strip() for l in (reply or "").splitlines() if l.strip().startswith("- ")]
-        if len(facts) >= 3:
-            _write_entry(dict(entry, facts=facts))
-            print(f"[living-memory] condensed: {entry['name']} ({len(facts)} facts)")
+        older, newest = entry["facts"][:-KEEP_NEWEST], entry["facts"][-KEEP_NEWEST:]
+        budget = max(600, ENTRY_CAP // 2 - len("\n".join(newest)))
+        facts = None
+        if older:
+            try:
+                reply = call_llm([
+                    {"role": "system", "content": (
+                        f"Condense the OLDER facts of this memory list to under {budget} "
+                        f"characters, in {lang}. Merge duplicates; keep every concrete fact "
+                        "that still matters (names, places, objects, promises, how it all "
+                        "began). The NEWER facts are the present: drop or rewrite any older "
+                        "fact they contradict or replace (e.g. 'she has no boyfriend' once "
+                        "they are a couple). Output only the condensed older facts, one per "
+                        "line starting with '- '.")},
+                    {"role": "user", "content": "OLDER FACTS:\n" + "\n".join(f"- {f}" for f in older)
+                     + "\n\nNEWER FACTS (kept as they are, for reference):\n"
+                     + "\n".join(f"- {f}" for f in newest)},
+                ], max_tokens=3000, temperature=0.2, conv_id="ame-app-living-memory",
+                    model=aux_model(db.get_settings().get("llm_provider", "grok")),
+                    reasoning=None, strict=True)
+                merged = [l[2:].strip() for l in (reply or "").splitlines()
+                          if l.strip().startswith("- ") and l[2:].strip()]
+                if len(merged) >= 3 and _fits(merged + newest):
+                    facts = merged + newest
+            except Exception as e:
+                print(f"[living-memory] couldn't condense {entry['name']}: {e}")
+        if facts is None:
+            # Without AI: the oldest facts go first, the first one (how it
+            # began) and the newest stay.
+            facts = list(entry["facts"])
+            while len(facts) > KEEP_NEWEST + 1 and not _fits(facts):
+                facts.pop(1)
+            print(f"[living-memory] {entry['name']}: oldest facts dropped to fit")
+        _write_entry(dict(entry, facts=facts))
+        print(f"[living-memory] condensed: {entry['name']} ({len(facts)} facts, "
+              f"newest {min(KEEP_NEWEST, len(facts))} kept as they were)")
+
+
+def repair_from_chapters(chapters: list[str], language: str) -> bool:
+    """Once per install: the always-on file is brought up to date from every
+    chapter summary, for installs whose condense step lost the newest facts."""
+    entry = entries().get(ALWAYS_ENTRY)
+    if not entry or not chapters:
+        return True
+    text = "\n\n".join(f"Chapter {i}: {c}" for i, c in enumerate(chapters, 1))[-INPUT_CAP:]
+    lang = LANGUAGE_LABELS.get(language, language)
+    try:
+        reply = call_llm([
+            {"role": "system", "content": (
+                f"This is a memory list about a relationship, and the summaries of every "
+                f"chapter of the story so far. Some recent events are missing from the "
+                f"list and some facts are out of date. Output the corrected list in "
+                f"{lang}, under {ENTRY_CAP * 9 // 10} characters, one fact per line "
+                "starting with '- ': add what's missing (above all the recent turning "
+                "points: what they are to each other now, promises, nicknames), rewrite "
+                "or drop facts the chapters show are no longer true, merge duplicates. "
+                "Intimate moments: say so briefly, without detail.")},
+            {"role": "user", "content": "MEMORY LIST:\n" + _facts_text(entry)
+             + "\n\nCHAPTERS:\n" + text},
+        ], max_tokens=3500, temperature=0.2, conv_id="ame-app-living-memory",
+            model=aux_model(db.get_settings().get("llm_provider", "grok")),
+            reasoning=None, strict=True)
+    except Exception as e:
+        print(f"[living-memory] repair postponed: {e}")
+        return False
+    facts = [l[2:].strip() for l in (reply or "").splitlines()
+             if l.strip().startswith("- ") and l[2:].strip()]
+    if len(facts) < 5 or not _fits(facts):
+        print("[living-memory] repair postponed: unusable answer")
+        return False
+    _write_entry(dict(entry, facts=facts))
+    print(f"[living-memory] repaired from {len(chapters)} chapters: {len(facts)} facts")
+    return True
 
 
 def init() -> None:
